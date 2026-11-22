@@ -17,7 +17,7 @@ static_sites:
   github:
     branch: prod
     deploy_on_push: true
-    repo: landecglobal/redeep
+    repo: REDEEP-Tech/redeep
   name: redeep-platform-apps-web
   source_dir: /
 vpc:

@@ -178,6 +178,10 @@
       /* Basemap dialog */
       dialog.basemaps { border: 0; border-radius: 12px; padding: 22px 24px 24px; width: min(560px, calc(100vw - 32px)); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3); }
       dialog.basemaps::backdrop { background: rgba(0, 0, 0, 0.45); }
+      /* Liberty Verde: milky haze over the far part of pitched views (opacity follows the pitch). */
+      .verde-haze { position: absolute; inset: 0; pointer-events: none; opacity: 0; z-index: 1;
+        background: linear-gradient(to bottom, rgba(236,233,227,0.96) 0%, rgba(236,233,227,0.75) 14%, rgba(236,233,227,0.25) 34%, rgba(236,233,227,0) 52%),
+          radial-gradient(ellipse 85% 75% at 50% 62%, rgba(236,233,227,0) 60%, rgba(236,233,227,0.55) 100%); }
       dialog.basemaps h3 { margin: 0 0 4px; font-size: 18px; }
       dialog.basemaps p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
       dialog.basemaps .close { position: absolute; top: 14px; right: 14px; }
@@ -330,6 +334,9 @@
           { id: "dark", label: "Dark", note: "scuro, per i dati", sw: "linear-gradient(135deg,#0e0e0e,#2b2b2b 60%,#3d3d3d)" },
           { id: "positron", label: "Positron", note: "chiaro e neutro", sw: "linear-gradient(135deg,#f2f3f0,#dcdcdc 60%,#c6d6e0)" },
           { id: "liberty", label: "Liberty", note: "classico, con edifici 3D", sw: "linear-gradient(135deg,#f8f4f0,#e3dccb 45%,#a0c8f0 80%)" },
+          // Liberty + olive lawns and woods with individual trees + off-white 3D buildings (see verdeStyle below).
+          { id: "liberty-verde", base: "liberty", label: "Liberty Verde", note: "verde, alberi, edifici chiari 3D",
+            sw: "radial-gradient(circle at 30% 45%,#7e9150 0 7px,transparent 8px),radial-gradient(circle at 62% 60%,#7e9150 0 6px,transparent 7px),linear-gradient(135deg,#f8f4f0,#c2c497 45%,#a9b27f 80%)" },
           { id: "bright", label: "Bright", note: "colori vivaci", sw: "linear-gradient(135deg,#f8f4f0,#fdd27d 50%,#8fd38f)" },
           { id: "fiord", label: "Fiord", note: "blu notte", sw: "linear-gradient(135deg,#45516e,#38435c 55%,#2c354a)" },
         ];
@@ -435,11 +442,13 @@
         // ------------------------------------------------------------------ style
         var styleCache = {};
         function loadStyle(id) {
+          var def = styleDef(id) || {};
           var ready = styleCache[id]
             ? Promise.resolve(styleCache[id])
-            : fetch("./styles/" + id + ".json")
+            : fetch("./styles/" + (def.base || id) + ".json")
                 .then(function (r) { if (!r.ok) throw new Error("Stile non trovato: " + id); return r.json(); })
                 .then(function (style) {
+                  if (id === "liberty-verde") verdeStyle(style);
                   // OpenFreeMap styles ship with __TILEJSON_DOMAIN__ placeholders: point them at our bucket.
                   style.sources.openmaptiles = { type: "vector", url: "pmtiles://" + PMTILES_URL, attribution: ATTRIBUTION };
                   if (style.sources.ne2_shaded) style.sources.ne2_shaded.tiles = [TILES_BASE + "/natural_earth/ne2sr/{z}/{x}/{y}.png"];
@@ -453,8 +462,428 @@
         function withProjection(style) {
           style.projection = { type: globe ? "globe" : "mercator" };
           // Atmosphere around the globe; outside it the starry background of #map shows through.
-          style.sky = { "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 1, 5, 1, 7, 0] };
+          // A style may bring its own sky colours (Liberty Verde: milky haze at the horizon).
+          style.sky = Object.assign({}, style.sky, { "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 1, 5, 1, 7, 0] });
           return style;
+        }
+
+        // ------------------------------------------------------------------ Liberty Verde (vegetation, buildings)
+        // Look modelled on a stylised 3D area map: off-white opaque 3D buildings on a warm pale ground, pale
+        // olive lawns, denser olive woods, round trees with a trunk and a soft cast shadow. OpenMapTiles has no single trees, so trees are drawn as patterns
+        // scattered over woods (dense) and parks/gardens/cemeteries (sparse), with bigger trees as you zoom in.
+        // A thematic overlay of OSM natural=tree points (id/name with "alberi" or "tree"), when published,
+        // is drawn with the same tree icon instead of circles.
+        var VERDE = {
+          grass: "#c2c497", wood: "#a9b27f", edge: "#a7ab7c",
+          ground: "#ebe8e2", roof: "#eeebe4", wall: "#d4d1c9", haze: "#ece9e3",
+          crownHi: "#b3bd84", crown: "#869859", crownLo: "#5b6a3a", trunk: "#4c3a15", shadow: "rgba(62,66,40,0.30)",
+        };
+        var VERDE_PARK = ["park", "garden", "village_green", "recreation_ground", "allotments", "golf_course"];
+        var isTreeDataset = function (d) { return /alber|tree/i.test(d.id + " " + (d.name || "") + " " + d.layers.join(" ")); };
+        function verdeStyle(style) {
+          var grassF = ["==", ["get", "class"], "grass"];
+          var woodF = ["==", ["get", "class"], "wood"];
+          var parkF = ["any", ["all", grassF, ["match", ["get", "subclass"], VERDE_PARK, true, false]],
+            ["all", ["==", ["get", "class"], "farmland"], ["match", ["get", "subclass"], ["orchard"], true, false]]];
+          var fade = function (a, b) { return ["interpolate", ["linear"], ["zoom"], 8, a, 13, b]; };
+          var layers = style.layers.filter(function (l) { return ["landcover_wood", "landcover_grass", "park_outline"].indexOf(l.id) < 0; });
+          layers.forEach(function (l) {
+            // Protected areas / national parks: only a light olive veil, the landcover below carries the colour.
+            if (l.id === "park") l.paint = { "fill-color": VERDE.grass, "fill-opacity": 0.25 };
+            if (l.id === "landuse_cemetery") l.paint = { "fill-color": VERDE.grass };
+            // Buildings as in the model: one warm off-white for all, opaque, roofs almost the colour of the
+            // ground and walls a little darker (light + vertical gradient), no outlines in 3D.
+            if (l.id === "building") l.paint = { "fill-color": VERDE.roof, "fill-outline-color": ["interpolate", ["linear"], ["zoom"], 13, "rgba(205,201,192,0.4)", 14, VERDE.wall] };
+            if (l.id === "building-3d") {
+              l.paint = { "fill-extrusion-base": ["get", "render_min_height"], "fill-extrusion-height": ["get", "render_height"],
+                "fill-extrusion-color": VERDE.roof, "fill-extrusion-opacity": 1, "fill-extrusion-vertical-gradient": true };
+            }
+            if (l.id === "landuse_residential") l.paint = { "fill-color": "rgba(226,221,212,0.35)" };
+            if (l.type === "background") l.paint = { "background-color": VERDE.ground };
+          });
+          // Soft light from the viewer's side, fixed to the screen: front walls a little darker than roofs,
+          // side walls a little darker still (sampled against the reference: roof ~#ece9e2, walls ~#dcd9d3/#ccc9c2).
+          style.light = { anchor: "viewport", color: "#ffffff", intensity: 0.2, position: [1.2, 190, 45] };
+          style.sky = { "sky-color": VERDE.haze, "horizon-color": VERDE.haze, "fog-color": VERDE.haze, "sky-horizon-blend": 1, "horizon-fog-blend": 1, "fog-ground-blend": 0.6 };
+          var at = layers.map(function (l) { return l.id; }).indexOf("landuse_residential") + 1;
+          var src = { source: "openmaptiles", "source-layer": "landcover" };
+          var add = [
+            Object.assign({ id: "verde_wood", type: "fill", filter: woodF, paint: { "fill-color": VERDE.wood, "fill-opacity": fade(0.45, 1), "fill-antialias": false } }, src),
+            Object.assign({ id: "verde_grass", type: "fill", filter: grassF, paint: { "fill-color": VERDE.grass, "fill-opacity": fade(0.4, 1), "fill-antialias": false } }, src),
+            Object.assign({ id: "verde_edge", type: "line", minzoom: 14, filter: ["any", woodF, parkF],
+              paint: { "line-color": VERDE.edge, "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.5, 18, 1.5] } }, src),
+          ];
+          layers.splice.apply(layers, [at, 0].concat(add));
+          // Trees above the ground cover and water, below roads, buildings and labels.
+          var trees = [
+            Object.assign({ id: "verde_trees_wood", type: "fill", minzoom: 12, filter: woodF,
+              paint: { "fill-pattern": ["step", ["zoom"], "verde-wood-s", 15, "verde-wood-m", 17, "verde-wood-l"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0, 13, 1] } }, src),
+            Object.assign({ id: "verde_trees_park", type: "fill", minzoom: 13, filter: parkF,
+              paint: { "fill-pattern": ["step", ["zoom"], "verde-park-s", 15, "verde-park-m", 17, "verde-park-l"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 13, 0, 14, 1] } }, src),
+            { id: "verde_trees_cemetery", type: "fill", minzoom: 14, source: "openmaptiles", "source-layer": "landuse", filter: ["==", ["get", "class"], "cemetery"],
+              paint: { "fill-pattern": ["step", ["zoom"], "verde-park-m", 17, "verde-park-l"] } },
+          ];
+          var w = layers.map(function (l) { return l.id; }).indexOf("landcover_sand") + 1;
+          layers.splice.apply(layers, [w, 0].concat(trees));
+          style.layers = layers;
+          return style;
+        }
+
+        // One stylised tree, seen from above at an angle: shadow, trunk, round crown lit from the top left.
+        function drawTree(ctx, x, y, r) {
+          ctx.fillStyle = VERDE.shadow;
+          ctx.beginPath(); ctx.ellipse(x + r * 0.75, y + r * 0.05, r * 1.15, r * 0.5, -0.25, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = VERDE.trunk;
+          ctx.fillRect(x - r * 0.13, y - r * 0.9, r * 0.26, r * 0.9);
+          var cy = y - r * 1.35;
+          var g = ctx.createRadialGradient(x - r * 0.35, cy - r * 0.4, r * 0.1, x, cy, r * 1.05);
+          g.addColorStop(0, VERDE.crownHi); g.addColorStop(0.55, VERDE.crown); g.addColorStop(1, VERDE.crownLo);
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(x, cy, r, 0, Math.PI * 2);
+          ctx.arc(x - r * 0.55, cy + r * 0.25, r * 0.6, 0, Math.PI * 2);
+          ctx.arc(x + r * 0.55, cy + r * 0.3, r * 0.62, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Seamless pattern of n trees (radius r, CSS px) on a size x size tile, jittered grid, fixed seed.
+        function treePattern(size, r, cols, seed) {
+          var pr = 2, c = document.createElement("canvas");
+          c.width = c.height = size * pr;
+          var ctx = c.getContext("2d");
+          ctx.scale(pr, pr);
+          var s = seed, rnd = function () { s = (s * 16807) % 2147483647; return s / 2147483647; };
+          var cell = size / cols, pts = [];
+          for (var i = 0; i < cols; i++) for (var j = 0; j < cols; j++) {
+            pts.push([(i + 0.2 + rnd() * 0.6) * cell, (j + 0.25 + rnd() * 0.6) * cell, r * (0.8 + rnd() * 0.4)]);
+          }
+          pts.sort(function (a, b) { return a[1] - b[1]; }); // back to front
+          pts.forEach(function (p) {
+            for (var dx = -1; dx <= 1; dx++) for (var dy = -1; dy <= 1; dy++) drawTree(ctx, p[0] + dx * size, p[1] + dy * size, p[2]);
+          });
+          return { data: ctx.getImageData(0, 0, c.width, c.height), pixelRatio: pr };
+        }
+        var verdeImages = null;
+        function verdeImage(id) {
+          if (!verdeImages) {
+            var one = document.createElement("canvas");
+            one.width = 64; one.height = 80;
+            drawTree(one.getContext("2d"), 30, 74, 18);
+            verdeImages = {
+              "verde-wood-s": function () { return treePattern(32, 2.6, 4, 7); },
+              "verde-wood-m": function () { return treePattern(64, 5, 4, 11); },
+              "verde-wood-l": function () { return treePattern(128, 10, 4, 13); },
+              "verde-park-s": function () { return treePattern(48, 2.6, 2, 17); },
+              "verde-park-m": function () { return treePattern(96, 5, 2, 19); },
+              "verde-park-l": function () { return treePattern(192, 10, 2, 23); },
+              "verde-tree": function () { return { data: one.getContext("2d").getImageData(0, 0, 64, 80), pixelRatio: 2 }; },
+            };
+          }
+          return verdeImages[id] ? verdeImages[id]() : null;
+        }
+        function addVerdeImage(id) {
+          if (!map || map.hasImage(id)) return;
+          var img = verdeImage(id);
+          if (img) map.addImage(id, img.data, { pixelRatio: img.pixelRatio });
+        }
+
+        // ------------------------------------------------------------------ Liberty Verde 3D (deck.gl)
+        // From zoom 15 Liberty Verde adds, with deck.gl interleaved in the MapLibre canvas, 3D trees and the shadows
+        // of a fixed sun (from the upper left, as in the reference model) cast by buildings and trees on the
+        // ground and on the trees. Buildings stay MapLibre's fill-extrusion; deck draws the same buildings only
+        // into its shadow map. deck reads the same planet.pmtiles (building and landcover/landuse z14 tiles, in a
+        // box around the centre, cached per tile). Trees are a low-poly mesh built here (trunk + three crowns)
+        // scattered on a global jittered grid inside woods and parks, so they stay put across tiles and views.
+        // A milky haze (CSS, by pitch) covers the far part of pitched views. deck.gl is loaded only for this
+        // style; if it cannot load, the 2D tree patterns stay and there are no shadows.
+        var DECK_URL = "https://unpkg.com/deck.gl@9.4.2/dist.min.js";
+        var V3 = { ok: false, loading: false, overlay: null, effect: null, mesh: null, fetchers: {}, view: null, cache: new WeakMap(), haze: null };
+        var V3_TREES = { wood: [9, 0.85, 1], park: [15, 0.5, 1.15], orchard: [7, 0.9, 0.6], cemetery: [11, 0.6, 1] }; // spacing m, presence, size
+        var V3_MAX_TREES = 4000; // per z14 tile
+        var V3_LOAD = { mvt: { layers: ["landcover", "landuse"] } };
+        var V3_LOAD_BLD = { mvt: { layers: ["building"] } };
+        var V3_TREE_RADIUS = 1600; // m from the view centre
+        var V3_MINZOOM = 15;
+        var V3_TREE_MATERIAL = { ambient: 0.55, diffuse: 0.6, shininess: 0, specularColor: [0, 0, 0] };
+        function loadDeck() {
+          if (window.deck) return Promise.resolve(window.deck);
+          return new Promise(function (resolve, reject) {
+            var s = document.createElement("script");
+            s.src = DECK_URL;
+            s.onload = function () { if (window.deck && window.deck.MapboxOverlay) resolve(window.deck); else reject(new Error("deck.gl")); };
+            s.onerror = function () { reject(new Error("deck.gl non raggiungibile")); };
+            document.head.appendChild(s);
+          });
+        }
+        function rgbOf(hex) {
+          var m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+          if (!m) return null;
+          var n = parseInt(m[1], 16);
+          return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+        }
+        function hash01(i, j, k) {
+          var h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(k, 1442695041)) | 0;
+          h = Math.imul(h ^ (h >>> 13), 1274126177);
+          h ^= h >>> 16;
+          return (h >>> 0) / 4294967296;
+        }
+        /** Low-poly tree (72 triangles), metres, z up: hexagonal trunk and three faceted crowns, darker below. */
+        function treeMesh() {
+          var pos = [], col = [];
+          var t = (1 + Math.sqrt(5)) / 2;
+          var V = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
+          var F = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+            [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+          var norm = function (v) { var l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
+          // Crowns are plain icosahedra (20 faces): faceted like the reference and cheap enough for ~20k trees.
+          var sphere = F.map(function (f) { return [norm(V[f[0]]), norm(V[f[1]]), norm(V[f[2]])]; });
+          var lo = rgbOf(VERDE.crownLo), mi = rgbOf(VERDE.crown), hi = rgbOf(VERDE.crownHi), tr = rgbOf(VERDE.trunk);
+          var shade = function (k) { // 0 bottom .. 1 top
+            var a = k < 0.5 ? lo : mi, b = k < 0.5 ? mi : hi, f = k < 0.5 ? k * 2 : (k - 0.5) * 2;
+            return [0, 1, 2].map(function (i) { return (a[i] + (b[i] - a[i]) * f) / 255; });
+          };
+          function crown(cx, cy, cz, r, rz, jitter) {
+            sphere.forEach(function (tri, n) {
+              tri.forEach(function (p) {
+                var w = 1 + (hash01(Math.round(p[0] * 100), Math.round(p[1] * 100), Math.round(p[2] * 100) + jitter) - 0.5) * 0.25;
+                pos.push(cx + p[0] * r * w, cy + p[1] * r * w, cz + p[2] * rz * w);
+                col.push.apply(col, shade((p[2] + 1) / 2));
+              });
+            });
+          }
+          // trunk
+          var tc = tr.map(function (v) { return v / 255; });
+          for (var i = 0; i < 6; i++) {
+            var a0 = (i / 6) * Math.PI * 2, a1 = ((i + 1) / 6) * Math.PI * 2, r = 0.22, h = 2.6;
+            var p0 = [Math.cos(a0) * r, Math.sin(a0) * r], p1 = [Math.cos(a1) * r, Math.sin(a1) * r];
+            [[p0, 0], [p1, 0], [p1, h], [p0, 0], [p1, h], [p0, h]].forEach(function (q) { pos.push(q[0][0], q[0][1], q[1]); col.push(tc[0], tc[1], tc[2]); });
+          }
+          crown(0, 0, 4.6, 2.1, 1.9, 1);
+          crown(0.95, 0.35, 3.6, 1.35, 1.2, 2);
+          crown(-0.8, -0.55, 3.8, 1.3, 1.2, 3);
+          return { positions: { value: new Float32Array(pos), size: 3 }, colors: { value: new Float32Array(col), size: 3 } };
+        }
+        // Tile bytes straight from the PMTiles archive (decompressed by pmtiles), then deck's own MVT parsing.
+        function pmFetcher(url) {
+          if (V3.fetchers[url]) return V3.fetchers[url];
+          var pm = new pmtiles.PMTiles(url);
+          var base = deck.Layer.defaultProps.fetch.value;
+          var recent = new Map(); // the two layers ask for the same tiles: one range request each
+          V3.fetchers[url] = function (u, ctx) {
+            var m = /(\d+)\/(\d+)\/(\d+)$/.exec(u);
+            if (!recent.has(m[0])) {
+              recent.set(m[0], pm.getZxy(+m[1], +m[2], +m[3]).catch(function (e) { recent.delete(m[0]); throw e; }));
+              if (recent.size > 96) recent.delete(recent.keys().next().value);
+            }
+            return recent.get(m[0]).then(function (r) {
+              if (!r || !r.data) return null;
+              // deck's loader takes a URL: hand it the tile bytes as a blob URL.
+              var blob = URL.createObjectURL(new Blob([r.data]));
+              return Promise.resolve(base(blob, ctx)).finally(function () { URL.revokeObjectURL(blob); });
+            });
+          };
+          return V3.fetchers[url];
+        }
+        function polysOf(g) { return g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : []; }
+        function treeKind(layer, p) {
+          if (layer === "landcover" && p.class === "wood") return "wood";
+          if (layer === "landcover" && p.class === "grass" && VERDE_PARK.indexOf(p.subclass) >= 0) return "park";
+          if (layer === "landcover" && p.class === "farmland" && p.subclass === "orchard") return "orchard";
+          if (layer === "landuse" && p.class === "cemetery") return "cemetery";
+          return null;
+        }
+        /** Trees of one tile, in lng/lat; computed once per tile. */
+        function tile3d(content, tile) {
+          if (!content) return null;
+          var hit = V3.cache.get(content);
+          if (hit) return hit;
+          var z = tile.index.z, tx = tile.index.x, ty = tile.index.y, n = Math.pow(2, z);
+          var lng = function (u) { return ((tx + u) / n) * 360 - 180; };
+          var lat = function (v) { return (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + v)) / n))) * 180) / Math.PI; };
+          var out = { trees: [], center: [lng(0.5), lat(0.5)] };
+          var areas = [];
+          (Array.isArray(content) ? content : []).forEach(function (f) {
+            var p = f.properties || {}, layer = p.layerName;
+            if (z >= 14) {
+              var kind = treeKind(layer, p);
+              if (kind) polysOf(f.geometry).forEach(function (rings) { areas.push({ kind: kind, rings: rings }); });
+            }
+          });
+          // Trees on a world grid (cell size in tile units at this latitude, rounded so neighbours agree).
+          var mPerUnit = (40075016.686 * Math.cos((Math.round(out.center[1] * 2) / 2) * Math.PI / 180)) / n;
+          // Scanline over the grid rows: crossings of the row centre with the polygon edges give the inside
+          // spans, so the cost is rows x edges + trees (a big forest stays cheap).
+          var seen = {};
+          areas.forEach(function (a) {
+            var conf = V3_TREES[a.kind], s = conf[0] / mPerUnit, k = a.kind.length;
+            var minV = 1, maxV = 0;
+            a.rings[0].forEach(function (q) { minV = Math.min(minV, q[1]); maxV = Math.max(maxV, q[1]); });
+            var j0 = Math.floor((ty + Math.max(0, minV)) / s), j1 = Math.floor((ty + Math.min(1, maxV)) / s);
+            for (var j = j0; j <= j1 && out.trees.length < V3_MAX_TREES; j++) {
+              var row = (j + 0.5) * s - ty, xs = [];
+              a.rings.forEach(function (ring) {
+                for (var e = 0, f = ring.length - 1; e < ring.length; f = e++) {
+                  var p = ring[e], q = ring[f];
+                  if ((p[1] > row) !== (q[1] > row)) xs.push(p[0] + ((row - p[1]) * (q[0] - p[0])) / (q[1] - p[1]));
+                }
+              });
+              xs.sort(function (x, y) { return x - y; });
+              for (var c = 0; c + 1 < xs.length; c += 2) {
+                var iA = Math.ceil((tx + xs[c]) / s - 0.5), iB = Math.floor((tx + xs[c + 1]) / s - 0.5);
+                for (var i = iA; i <= iB && out.trees.length < V3_MAX_TREES; i++) {
+                  if (hash01(i, j, 7 + k) > conf[1] || seen[i + ":" + j]) continue;
+                  var u = (i + 0.15 + hash01(i, j, 1) * 0.7) * s - tx, v = (j + 0.15 + hash01(i, j, 2) * 0.7) * s - ty;
+                  if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+                  seen[i + ":" + j] = 1;
+                  var sc = conf[2] * (0.75 + hash01(i, j, 3) * 0.55), tint = 0.88 + hash01(i, j, 4) * 0.2;
+                  out.trees.push({ p: [lng(u), lat(v), 0], r: hash01(i, j, 5) * 360, s: sc, k: 0.85 + hash01(i, j, 6) * 0.35,
+                    c: [Math.min(255, 255 * tint), Math.min(255, 250 * tint), 235 * tint] });
+                }
+              }
+            }
+          });
+          V3.cache.set(content, out);
+          return out;
+        }
+        function osmTrees(content, tile) {
+          var hit = content && V3.cache.get(content);
+          if (hit || !content) return hit || null;
+          var n = Math.pow(2, tile.index.z), tx = tile.index.x, ty = tile.index.y, out = [];
+          (Array.isArray(content) ? content : []).forEach(function (f, i) {
+            if (!f.geometry || f.geometry.type !== "Point") return;
+            var u = f.geometry.coordinates[0], v = f.geometry.coordinates[1];
+            if (u < 0 || u >= 1 || v < 0 || v >= 1) return;
+            out.push({ p: [((tx + u) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + v)) / n))) * 180) / Math.PI, 0],
+              r: hash01(i, tx, ty) * 360, s: 0.85 + hash01(i, ty, tx) * 0.4, k: 1, c: [255, 250, 235] });
+          });
+          V3.cache.set(content, out);
+          return out;
+        }
+        function treeLayer(id, data, opacity) {
+          return new deck.SimpleMeshLayer({ id: id, data: data, mesh: V3.mesh, getPosition: function (t) { return t.p; },
+            getOrientation: function (t) { return [0, t.r, 0]; }, getScale: function (t) { return [t.s, t.s, t.s * t.k]; },
+            getColor: function (t) { return t.c; }, material: V3_TREE_MATERIAL, opacity: opacity });
+        }
+        function renderBuildings(props) {
+          var content = props.data, tile = props.tile, w = V3.view;
+          if (!content || !w) return null;
+          var data = V3.cache.get(content);
+          if (!data) {
+            var n = Math.pow(2, tile.index.z), tx = tile.index.x, ty = tile.index.y;
+            var ll = function (p) { return [((tx + p[0]) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + p[1])) / n))) * 180) / Math.PI]; };
+            data = [];
+            (Array.isArray(content) ? content : []).forEach(function (f) {
+              var h = Math.max(3, +(f.properties || {}).render_height || 5);
+              polysOf(f.geometry).forEach(function (rings) { data.push({ polygon: rings.map(function (r) { return r.map(ll); }), h: h }); });
+            });
+            V3.cache.set(content, data);
+          }
+          // Drawn only into the shadow map (see layerFilter): what shows is MapLibre's own fill-extrusion.
+          return new deck.SolidPolygonLayer({ id: props.id + "-caster", data: data, extruded: true, getPolygon: function (b) { return b.polygon; },
+            getElevation: function (b) { return b.h; }, getFillColor: [255, 255, 255] });
+        }
+        function renderTile3d(props) {
+          var d = tile3d(props.data, props.tile), w = V3.view;
+          if (!d || !w) return null;
+          var near = Math.hypot((d.center[0] - w.lng) * 111320 * Math.cos(w.lat * Math.PI / 180), (d.center[1] - w.lat) * 111320) < V3_TREE_RADIUS;
+          var trees = d.trees.length && near && w.tVis && w.tOp > 0;
+          return trees ? treeLayer(props.id + "-trees", d.trees, w.tOp) : null;
+        }
+        function renderOsmTile(props) {
+          var d = osmTrees(props.data, props.tile), w = V3.view;
+          return d && d.length ? treeLayer(props.id + "-t", d, w.tOp * w.ovOp[props.datasetId]) : null;
+        }
+        function initVerde3d() {
+          V3.mesh = treeMesh();
+          // Sun from the upper left (north-west), fairly low: long, soft shadows towards the south-east.
+          var sun = new deck.DirectionalLight({ color: [255, 252, 244], intensity: 1.15, direction: [-1, -1.1, -1.3], _shadow: true });
+          V3.effect = new deck.LightingEffect({ ambient: new deck.AmbientLight({ color: [255, 255, 255], intensity: 1.05 }), sun: sun });
+          V3.effect.shadowColor = [0.27, 0.28, 0.22, 0.45];
+          // Interleaved with MapLibre, the shadow pass inherits MapLibre's depth range for 3D custom layers
+          // ([0, <1]): the stored depths come out compressed and the whole scene reads as "in shadow". The shadow
+          // passes get the full range while they draw.
+          var gl = map.getCanvas().getContext("webgl2") || map.getCanvas().getContext("webgl");
+          var preRender = V3.effect.preRender.bind(V3.effect);
+          V3.effect.preRender = function (opts) {
+            V3.effect.shadowPasses.forEach(function (pass) {
+              if (pass.__verde) return;
+              var render = pass.render;
+              pass.render = function (o) {
+                var range = gl.getParameter(gl.DEPTH_RANGE);
+                gl.depthRange(0, 1);
+                try { return render.call(pass, o); } finally { gl.depthRange(range[0], range[1]); }
+              };
+              pass.__verde = true;
+            });
+            return preRender(opts);
+          };
+          V3.overlay = new deck.MapboxOverlay({ interleaved: true, effects: [V3.effect], layers: [],
+            // Buildings only cast (shadow pass), the ground only receives (screen pass), trees do both.
+            layerFilter: function (o) { var id = o.layer.id; return o.renderPass === "shadow" ? id !== "verde3d-ground" : id !== "verde3d-bld"; } });
+          map.addControl(V3.overlay);
+          map.on("moveend", function () { if (styleId === "liberty-verde") syncVerde3d(); });
+          V3.ok = true;
+          applyState();
+        }
+        function updateHaze() {
+          if (!map) return;
+          if (!V3.haze) {
+            V3.haze = el("div", { class: "verde-haze", "aria-hidden": "true" });
+            map.getContainer().insertBefore(V3.haze, map.getContainer().querySelector(".maplibregl-control-container"));
+            map.on("pitch", updateHaze);
+          }
+          var p = styleId === "liberty-verde" ? map.getPitch() : 0;
+          V3.haze.style.opacity = String(Math.max(0, Math.min(1, (p - 10) / 45)));
+        }
+        /** Keeps the deck.gl layers in step with style, zoom and the "Edifici" / "Territorio e verde" controls. */
+        function syncVerde3d() {
+          if (!map) return;
+          updateHaze();
+          var on = styleId === "liberty-verde" && !globe; // deck's interleaved 3D: flat map only
+          if (styleId === "liberty-verde") {
+            // With the 3D trees, the 2D tree patterns only below their zoom.
+            ["verde_trees_wood", "verde_trees_park", "verde_trees_cemetery"].forEach(function (id, i) {
+              if (map.getLayer(id)) map.setLayerZoomRange(id, [12, 13, 14][i], on && V3.ok ? V3_MINZOOM : 24);
+            });
+          }
+          if (!on) { if (V3.overlay) V3.overlay.setProps({ layers: [], effects: [] }); return; }
+          if (!V3.ok) {
+            if (!V3.loading) {
+              V3.loading = true;
+              loadDeck().then(initVerde3d, function () { V3.loading = false; });
+            }
+            return;
+          }
+          var bc = comp("building"), lc = comp("land"), c = map.getCenter();
+          var ovOp = {};
+          overlays.forEach(function (d) { var st = ov(d.id); ovOp[d.id] = st.visible ? Number(st.opacity) : 0; });
+          V3.view = { bVis: bc ? bc.visible : base.visible, bOp: Number(bc ? bc.opacity : base.opacity), bCol: rgbOf(bc && bc.color) || rgbOf(VERDE.roof),
+            tVis: lc ? lc.visible : base.visible, tOp: Number(lc ? lc.opacity : base.opacity), lng: c.lng, lat: c.lat, ovOp: ovOp };
+          var key = JSON.stringify(V3.view);
+          // Shadows and 3D trees from zoom 15, within a box around the centre (bounded work; far away the haze).
+          var z = map.getZoom(), show = z >= V3_MINZOOM;
+          var r = Math.max(500, Math.min(1500, 1000 * Math.pow(2, 16 - z))), dLat = r / 111320, dLng = dLat / Math.cos(c.lat * Math.PI / 180);
+          var extent = [c.lng - dLng, c.lat - dLat, c.lng + dLng, c.lat + dLat];
+          var sym = (styleJson.layers.filter(function (l) { return l.type === "symbol"; })[0] || {}).id;
+          var w = V3.view;
+          var layers = [
+            // Transparent ground over the box: it only shows the shadows falling on it.
+            new deck.SolidPolygonLayer({ id: "verde3d-ground", data: [[[extent[0], extent[1]], [extent[2], extent[1]], [extent[2], extent[3]], [extent[0], extent[3]]]],
+              getPolygon: function (p) { return p; }, getFillColor: [0, 0, 0, 0], visible: show && (w.bVis || w.tVis), beforeId: sym }),
+            // Buildings as shadow casters, extruded from render_height (lng/lat: deck's binary tile-local path
+            // gives wrong shadows).
+            new deck.MVTLayer({ id: "verde3d-bld", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
+              loadOptions: V3_LOAD_BLD, binary: false, pickable: false, visible: show && w.bVis && w.bOp > 0, beforeId: sym, maxRequests: 6,
+              renderSubLayers: renderBuildings, updateTriggers: { renderSubLayers: key } }),
+            // Trees and the ground that receives the shadows (small landcover/landuse data, plain GeoJSON).
+            new deck.MVTLayer({ id: "verde3d", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
+              loadOptions: V3_LOAD, binary: false, pickable: false, visible: show, beforeId: sym, maxRequests: 6,
+              renderSubLayers: renderTile3d, updateTriggers: { renderSubLayers: key } }),
+          ];
+          overlays.filter(isTreeDataset).forEach(function (d) {
+            layers.push(new deck.MVTLayer({ id: "verde3d-osm-" + d.id, datasetId: d.id, data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(d.url), minZoom: 14, maxZoom: 14, extent: extent,
+              binary: false, pickable: false, visible: show && ovOp[d.id] > 0, beforeId: sym, renderSubLayers: renderOsmTile, updateTriggers: { renderSubLayers: key } }));
+          });
+          V3.overlay.setProps({ layers: layers, effects: [V3.effect] });
         }
 
         // Opacity goes through paint properties (so each component can have its own): the outputs of zoom
@@ -505,13 +934,14 @@
           }
           applyOverlays();
           ensureMeasureLayers();
+          syncVerde3d();
         }
 
         // ------------------------------------------------------------------ overlays (manifest)
         function ov(id) { return ovState[id] || (ovState[id] = { visible: true, opacity: 1 }); }
         function ovLayerIds(d) {
           var ids = [];
-          d.layers.forEach(function (vl, n) { ["fill", "line", "circle"].forEach(function (t) { ids.push("ovl-" + d.id + "-" + n + "-" + t); }); });
+          d.layers.forEach(function (vl, n) { ["fill", "line", "circle", "tree"].forEach(function (t) { ids.push("ovl-" + d.id + "-" + n + "-" + t); }); });
           return ids;
         }
         function addOverlayLayers() {
@@ -526,6 +956,13 @@
                 paint: { "fill-color": d.color, "fill-opacity": 0.3 } });
               map.addLayer({ id: pre + "line", type: "line", source: srcId, "source-layer": vl, filter: ["!=", ["geometry-type"], "Point"],
                 paint: { "line-color": d.color, "line-width": 1.5 } });
+              // Liberty Verde: OSM tree points drawn as trees (growing with the zoom) instead of circles.
+              if (styleId === "liberty-verde" && isTreeDataset(d)) {
+                map.addLayer({ id: pre + "tree", type: "symbol", source: srcId, "source-layer": vl, minzoom: 14, filter: ["==", ["geometry-type"], "Point"],
+                  layout: { "icon-image": "verde-tree", "icon-anchor": "bottom", "icon-allow-overlap": true, "icon-ignore-placement": true,
+                    "icon-size": ["interpolate", ["exponential", 2], ["zoom"], 14, 0.2, 17, 0.6, 19, 1.6], "symbol-z-order": "viewport-y" } });
+                return;
+              }
               map.addLayer({ id: pre + "circle", type: "circle", source: srcId, "source-layer": vl, filter: ["==", ["geometry-type"], "Point"],
                 paint: { "circle-color": d.color, "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 2.5, 12, 5], "circle-stroke-color": "#ffffff", "circle-stroke-width": 1 } });
             });
@@ -539,10 +976,12 @@
             var st = ov(d.id);
             ovLayerIds(d).forEach(function (id) {
               if (!map.getLayer(id)) return;
-              map.setLayoutProperty(id, "visibility", st.visible ? "visible" : "none");
+              // With the 3D trees of Liberty Verde the 2D tree icons give way.
+              map.setLayoutProperty(id, "visibility", st.visible && !(V3.ok && /-tree$/.test(id)) ? "visible" : "none");
               var k = Number(st.opacity);
               if (/-fill$/.test(id)) setPaint(id, "fill-opacity", 0.3 * k);
               else if (/-line$/.test(id)) setPaint(id, "line-opacity", k);
+              else if (/-tree$/.test(id)) setPaint(id, "icon-opacity", k);
               else { setPaint(id, "circle-opacity", k); setPaint(id, "circle-stroke-opacity", k); }
               map.moveLayer(id);
             });
@@ -867,6 +1306,9 @@
             .then(function (style) {
               styleJson = JSON.parse(JSON.stringify(style));
               map.setStyle(withProjection(style));
+              // When MapLibre gets to the new style by diff, "style.load" does not fire: state, overlays and the
+              // Liberty Verde 3D layers are re-applied here (a full reload goes through "style.load" as usual).
+              map.once("idle", function () { if (styleId === id) { addOverlayLayers(); applyState(); } });
               renderLayers();
               renderTree();
             })
@@ -880,7 +1322,7 @@
           save("rd.globe", on);
           $("map").classList.toggle("flat", !on);
           if (globeBtn) { globeBtn.classList.toggle("ctrl-active", on); globeBtn.title = on ? "Vista piana" : "Vista globo"; }
-          if (map && apply !== false) map.setProjection({ type: on ? "globe" : "mercator" });
+          if (map && apply !== false) { map.setProjection({ type: on ? "globe" : "mercator" }); applyState(); }
         }
         $("map").classList.toggle("flat", !globe);
 
@@ -1076,6 +1518,8 @@
             map.addControl(buttonControl("camera", "Esporta immagine (PNG)", exportPng), "top-right");
             map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false } }), "top-right");
             map.addControl(new maplibregl.ScaleControl(), "bottom-left");
+            // Liberty Verde tree images are drawn in the page, on demand.
+            map.on("styleimagemissing", function (e) { if (/^verde-/.test(e.id)) addVerdeImage(e.id); });
             map.on("style.load", applyState);
             map.on("style.load", addOverlayLayers);
             loadOverlays();

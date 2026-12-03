@@ -318,6 +318,11 @@
         // planet.pmtiles is read straight from the bucket: on a cache miss the CDN answers a range request with
         // the whole 78 GB file (200 instead of 206) and the map stays empty. Small files stay on the CDN.
         var PMTILES_URL = "https://redeep-tiles.ams3.digitaloceanspaces.com/planet.pmtiles";
+        // Thematic layers ("overlay" datasets, e.g. the canonical layers published by Admin → Configura DB) come from
+        // the catalog manifest of this environment, read from the bucket (fresh, and range requests work).
+        var TILES_BUCKET = "https://redeep-tiles.ams3.digitaloceanspaces.com";
+        var ENV = /redeep-web-prod/.test(location.hostname) ? "prod" : "staging";
+        var OVERLAY_COLORS = ["#ff7a45", "#36cfc9", "#ffc53d", "#b37feb", "#f759ab", "#95de64"];
         var ATTRIBUTION =
           '<a href="https://openmaptiles.org/" target="_blank" rel="noopener">&copy; OpenMapTiles</a> ' +
           '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">&copy; OpenStreetMap contributors</a>';
@@ -406,7 +411,9 @@
         var map;
         var failed = false;
 
-        function persist() { save("rd.base", base); save("rd.comps", comps); }
+        var overlays = []; // [{ id, name, url, bounds, attribution, version, layers: [vector layer ids], color }]
+        var ovState = load("rd.overlays", {}) || {}; // id → { visible, opacity }
+        function persist() { save("rd.base", base); save("rd.comps", comps); save("rd.overlays", ovState); }
         function groupOf(layer) {
           for (var i = 0; i < GROUPS.length; i++) {
             var g = GROUPS[i];
@@ -496,7 +503,96 @@
           for (var i = comps.length - 1; i >= 0; i--) {
             layersOf(comps[i].id).forEach(function (l) { if (map.getLayer(l.id)) map.moveLayer(l.id); });
           }
+          applyOverlays();
           ensureMeasureLayers();
+        }
+
+        // ------------------------------------------------------------------ overlays (manifest)
+        function ov(id) { return ovState[id] || (ovState[id] = { visible: true, opacity: 1 }); }
+        function ovLayerIds(d) {
+          var ids = [];
+          d.layers.forEach(function (vl, n) { ["fill", "line", "circle"].forEach(function (t) { ids.push("ovl-" + d.id + "-" + n + "-" + t); }); });
+          return ids;
+        }
+        function addOverlayLayers() {
+          if (!map || !map.getStyle()) return;
+          overlays.forEach(function (d) {
+            var srcId = "ov-" + d.id;
+            if (!map.getSource(srcId)) map.addSource(srcId, { type: "vector", url: "pmtiles://" + d.url, attribution: d.attribution });
+            d.layers.forEach(function (vl, n) {
+              var pre = "ovl-" + d.id + "-" + n + "-";
+              if (map.getLayer(pre + "fill")) return;
+              map.addLayer({ id: pre + "fill", type: "fill", source: srcId, "source-layer": vl, filter: ["==", ["geometry-type"], "Polygon"],
+                paint: { "fill-color": d.color, "fill-opacity": 0.3 } });
+              map.addLayer({ id: pre + "line", type: "line", source: srcId, "source-layer": vl, filter: ["!=", ["geometry-type"], "Point"],
+                paint: { "line-color": d.color, "line-width": 1.5 } });
+              map.addLayer({ id: pre + "circle", type: "circle", source: srcId, "source-layer": vl, filter: ["==", ["geometry-type"], "Point"],
+                paint: { "circle-color": d.color, "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 2.5, 12, 5], "circle-stroke-color": "#ffffff", "circle-stroke-width": 1 } });
+            });
+          });
+          applyOverlays();
+        }
+        /** Visibility and opacity of the overlays; they stay above "Sfondo" and its components. */
+        function applyOverlays() {
+          if (!map || !map.getStyle()) return;
+          overlays.forEach(function (d) {
+            var st = ov(d.id);
+            ovLayerIds(d).forEach(function (id) {
+              if (!map.getLayer(id)) return;
+              map.setLayoutProperty(id, "visibility", st.visible ? "visible" : "none");
+              var k = Number(st.opacity);
+              if (/-fill$/.test(id)) setPaint(id, "fill-opacity", 0.3 * k);
+              else if (/-line$/.test(id)) setPaint(id, "line-opacity", k);
+              else { setPaint(id, "circle-opacity", k); setPaint(id, "circle-stroke-opacity", k); }
+              map.moveLayer(id);
+            });
+          });
+        }
+        function zoomOverlay(d) { if (map && d.bounds) map.fitBounds([[d.bounds[0], d.bounds[1]], [d.bounds[2], d.bounds[3]]], { padding: 40, maxZoom: 15 }); }
+        function loadOverlays() {
+          return fetch(TILES_BUCKET + "/manifest/" + ENV + ".json", { cache: "no-store" })
+            .then(function (r) { if (!r.ok) throw new Error("manifest " + r.status); return r.json(); })
+            .then(function (m) {
+              var list = (m.datasets || []).filter(function (d) { return d.kind === "overlay" && d.format === "pmtiles" && d.url; });
+              return Promise.all(list.map(function (d, i) {
+                var url = d.url.replace(/^https:\/\/redeep-tiles\.ams3\.cdn\.digitaloceanspaces\.com/, TILES_BUCKET);
+                return new pmtiles.PMTiles(url).getMetadata().then(function (meta) {
+                  var vls = ((meta && meta.vector_layers) || []).map(function (l) { return l.id; });
+                  return vls.length ? { id: d.id, name: d.name, url: url, bounds: d.bounds, attribution: d.attribution, version: d.version, layers: vls, color: OVERLAY_COLORS[i % OVERLAY_COLORS.length] } : null;
+                }).catch(function () { return null; });
+              }));
+            })
+            .then(function (list) {
+              overlays = list.filter(Boolean).reverse(); // manifest: lower weight first; panel: top = above
+              addOverlayLayers();
+              renderLayers();
+              var want = /(?:^|[#&])overlay=([a-z0-9-]+)/.exec(location.hash);
+              var d = want && overlays.filter(function (o) { return o.id === want[1]; })[0];
+              if (d) { ov(d.id).visible = true; persist(); applyOverlays(); renderLayers(); zoomOverlay(d); }
+            })
+            .catch(function () { /* no manifest yet: the map works without thematic layers */ });
+        }
+        function overlayCards() {
+          overlays.forEach(function (d) {
+            var st = ov(d.id);
+            var info = iconBtn("info", "Informazioni", function (e) { e.stopPropagation(); openInfo["ov:" + d.id] = !openInfo["ov:" + d.id]; renderLayers(); });
+            cardsEl.appendChild(card({
+              id: "ov:" + d.id,
+              title: d.name,
+              kind: "tematico",
+              color: d.color,
+              visible: st.visible,
+              opacity: st.opacity,
+              onEye: function () { st.visible = !st.visible; persist(); applyOverlays(); renderLayers(); },
+              onOpacity: function (v) { st.opacity = v; persist(); applyOverlays(); },
+              tools: [iconBtn("zoom", "Zoom sul layer", function (e) { e.stopPropagation(); zoomOverlay(d); }), null, info],
+              menu: [
+                { label: "Zoom sul layer", run: function () { zoomOverlay(d); } },
+                { label: "Opacità piena", run: function () { st.opacity = 1; persist(); applyOverlays(); renderLayers(); } },
+              ],
+              info: "Layer tematico dal catalogo Redeep (" + d.id + ", versione " + d.version + "). Strati: " + d.layers.join(", ") + ".",
+            }));
+          });
         }
 
         // ------------------------------------------------------------------ panels
@@ -612,6 +708,7 @@
 
         function renderLayers() {
           cardsEl.textContent = "";
+          overlayCards();
           var present = presentGroups().map(function (g) { return g.id; });
           comps.forEach(function (c, i) {
             var g = groupDef(c.id);
@@ -980,6 +1077,8 @@
             map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: false } }), "top-right");
             map.addControl(new maplibregl.ScaleControl(), "bottom-left");
             map.on("style.load", applyState);
+            map.on("style.load", addOverlayLayers);
+            loadOverlays();
             map.on("load", updateView);
             map.on("moveend", updateView);
             map.on("mousemove", function (e) { $("st-coords").textContent = e.lngLat.lat.toFixed(5) + ", " + e.lngLat.lng.toFixed(5); });

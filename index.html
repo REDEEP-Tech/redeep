@@ -474,7 +474,7 @@
         // is drawn with the same tree icon instead of circles.
         var VERDE = {
           grass: "#aeae81", wood: "#989a6a", edge: "#9b9b6c",
-          ground: "#ebe8e2", roof: "#eeebe4", wall: "#d4d1c9", haze: "#ece9e3",
+          ground: "#ebe8e2", roof: "#f0ebdd", wall: "#d4d1c9", ivory: "#e6e2d8", haze: "#ece9e3",
           crownHi: "#b3bd84", crown: "#869859", crownLo: "#5b6a3a", trunk: "#4c3a15", shadow: "rgba(62,66,40,0.30)",
         };
         var VERDE_PARK = ["park", "garden", "village_green", "recreation_ground", "allotments", "golf_course"];
@@ -841,7 +841,7 @@
         var V3_SUN = [-1, -1.1, -0.85]; // direction of the sun's rays for the shadows (east, north, up)
         var V3_SHADOW = [58, 62, 46, 92];
         var V3_BLD_MATERIAL = { ambient: 0.82, diffuse: 0.13, shininess: 1, specularColor: [0, 0, 0] };
-        var V3_EDGE = { color: [92, 88, 80], width: 1.4, out: 0.2, lift: 0.5, minTurn: 0.06 }; // minTurn: 1 - cos(angle), ~20 deg
+        var V3_EDGE = { color: [112, 107, 98], width: 1.1, out: 0.2, lift: 0.5, minTurn: 0.06 }; // minTurn: 1 - cos(angle), ~20 deg
         var V3_BLD_RADIUS = 1800; // m from the view centre: deck buildings; farther, MapLibre's flat footprints under the haze
         // Per-tile results by source and tile index: the shadow layers and the solid layers read the same tiles
         // (parsed twice by deck), the geometry is built once.
@@ -874,11 +874,12 @@
         function bldTileMake(content, tile) {
           var g = tileGeo(tile), mU = g.mU, ll = g.ll;
           var sx = (V3_SUN[0] / -V3_SUN[2]) / mU, sy = -(V3_SUN[1] / -V3_SUN[2]) / mU; // ground shift per metre of height, tile units
-          var out = { solids: [], paths: [], corners: [], shadows: [] };
+          var out = { solids: [], tops: [], paths: [], corners: [], shadows: [] };
           (Array.isArray(content) ? content : []).forEach(function (f) {
             var pr = f.properties || {}, h = Math.max(3, +pr.render_height || 5), b = Math.max(0, +pr.render_min_height || 0);
             polysOf(f.geometry).forEach(function (rings) {
               out.solids.push({ polygon: rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1]).slice(0, 2); }); }), h: h });
+              out.tops.push(rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1], h + 0.03); }); }));
               var dx = sx * h, dy = sy * h;
               // the roof outline moved along the sun (courtyards stay open), plus the strips swept by the walls below
               out.shadows.push(rings.map(function (r) { return r.map(function (q) { return ll(q[0] + dx, q[1] + dy, 0.05); }); }));
@@ -952,11 +953,14 @@
           var w = V3.view;
           if (!props.data || !w) return null;
           var d = bldTile(props.data, props.tile), col = V3_EDGE.color.concat([Math.round(235 * w.bOp)]);
-          var line = { getPath: function (p) { return p; }, getColor: col, getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false };
+          var line = { getPath: function (p) { return p; }, getColor: col, getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false, billboard: true }; // billboard: vertical corner lines get a width too
           if (props.shadowOnly) return shadowLayer(props.id + "-shadow", d.shadows, w.bOp);
           return [
             new deck.SolidPolygonLayer({ id: props.id + "-solid", data: d.solids, extruded: true, getPolygon: function (b) { return b.polygon; },
-              getElevation: function (b) { return b.h; }, getFillColor: w.bCol, material: V3_BLD_MATERIAL, opacity: w.bOp }),
+              getElevation: function (b) { return b.h; }, getFillColor: w.wCol, material: V3_BLD_MATERIAL, opacity: w.bOp }),
+            // Roofs as their own flat, unlit surface: the exact cream of the reference (lit tops came out greyer
+            // than the walls), a few cm above the extruded top.
+            new deck.SolidPolygonLayer({ id: props.id + "-top", data: d.tops, getPolygon: function (p) { return p; }, getFillColor: w.bCol, material: false, opacity: w.bOp }),
             new deck.PathLayer(Object.assign({ id: props.id + "-roof", data: d.paths }, line)),
             new deck.PathLayer(Object.assign({ id: props.id + "-corner", data: d.corners }, line)),
           ];
@@ -1044,6 +1048,7 @@
           var ovOp = {};
           overlays.forEach(function (d) { var st = ov(d.id); ovOp[d.id] = st.visible ? Number(st.opacity) : 0; });
           V3.view = { bVis: bc ? bc.visible : base.visible, bOp: Number(bc ? bc.opacity : base.opacity), bCol: rgbOf(bc && bc.color) || rgbOf(VERDE.roof),
+            wCol: (rgbOf(bc && bc.color) || rgbOf(VERDE.ivory)).map(function (v, i) { return bc && bc.color ? Math.round(v * 0.95) : v; }),
             tVis: lc ? lc.visible : base.visible, tOp: Number(lc ? lc.opacity : base.opacity), lng: c.lng, lat: c.lat, ovOp: ovOp, m: !!V3.models };
           var key = JSON.stringify(V3.view);
           // Shadows and 3D trees from zoom 15, within a box around the centre (bounded work; far away the haze).

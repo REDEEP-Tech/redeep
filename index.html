@@ -180,8 +180,7 @@
       dialog.basemaps::backdrop { background: rgba(0, 0, 0, 0.45); }
       /* Liberty Verde: milky haze over the far part of pitched views (opacity follows the pitch). */
       .verde-haze { position: absolute; inset: 0; pointer-events: none; opacity: 0; z-index: 1;
-        background: linear-gradient(to bottom, rgba(236,233,227,0.96) 0%, rgba(236,233,227,0.75) 14%, rgba(236,233,227,0.25) 34%, rgba(236,233,227,0) 52%),
-          radial-gradient(ellipse 85% 75% at 50% 62%, rgba(236,233,227,0) 60%, rgba(236,233,227,0.55) 100%); }
+        background: linear-gradient(to bottom, rgba(236,233,227,0.82) 0%, rgba(236,233,227,0.45) 10%, rgba(236,233,227,0.12) 24%, rgba(236,233,227,0) 36%); }
       dialog.basemaps h3 { margin: 0 0 4px; font-size: 18px; }
       dialog.basemaps p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
       dialog.basemaps .close { position: absolute; top: 14px; right: 14px; }
@@ -460,7 +459,7 @@
           return ready.then(function (s) { return JSON.parse(JSON.stringify(s)); });
         }
         function withProjection(style) {
-          style.projection = { type: globe ? "globe" : "mercator" };
+          style.projection = { type: globe && !V3.flat ? "globe" : "mercator" };
           // Atmosphere around the globe; outside it the starry background of #map shows through.
           // A style may bring its own sky colours (Liberty Verde: milky haze at the horizon).
           style.sky = Object.assign({}, style.sky, { "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 1, 5, 1, 7, 0] });
@@ -596,9 +595,11 @@
         // A milky haze (CSS, by pitch) covers the far part of pitched views. deck.gl is loaded only for this
         // style; if it cannot load, the 2D tree patterns stay and there are no shadows.
         var DECK_URL = "https://unpkg.com/deck.gl@9.4.2/dist.min.js";
-        var V3 = { ok: false, loading: false, overlay: null, effect: null, mesh: null, fetchers: {}, view: null, cache: new WeakMap(), haze: null };
-        var V3_TREES = { wood: [9, 0.85, 1], park: [15, 0.5, 1.15], orchard: [7, 0.9, 0.6], cemetery: [11, 0.6, 1] }; // spacing m, presence, size
-        var V3_MAX_TREES = 4000; // per z14 tile
+        var V3 = { ok: false, loading: false, flat: false, overlay: null, effect: null, mesh: null, fetchers: {}, view: null, cache: new WeakMap(), haze: null };
+        // Parks get no invented trees: their trees are the real ones (OSM natural=tree, TREES_URL), as in the reference.
+        var V3_TREES = { wood: [10, 0.85, 1], park: [14, 0.4, 1.15], orchard: [7, 0.9, 0.6], cemetery: [11, 0.6, 1] }; // spacing m, presence, size
+        var TREES_URL = TILES_BUCKET + "/map/osm_alberi_italia.pmtiles"; // every OSM tree in Italy, z14 points (scripts/layers/osm_trees.sh)
+        var V3_MAX_TREES = 16000; // per z14 tile (a whole forest tile at 10 m spacing fits)
         var V3_LOAD = { mvt: { layers: ["landcover", "landuse"] } };
         var V3_LOAD_BLD = { mvt: { layers: ["building"] } };
         var V3_TREE_RADIUS = 1600; // m from the view centre
@@ -795,9 +796,9 @@
         function initVerde3d() {
           V3.mesh = treeMesh();
           // Sun from the upper left (north-west), fairly low: long, soft shadows towards the south-east.
-          var sun = new deck.DirectionalLight({ color: [255, 252, 244], intensity: 1.15, direction: [-1, -1.1, -1.3], _shadow: true });
+          var sun = new deck.DirectionalLight({ color: [255, 252, 244], intensity: 1.15, direction: [-1, -1.1, -0.85], _shadow: true });
           V3.effect = new deck.LightingEffect({ ambient: new deck.AmbientLight({ color: [255, 255, 255], intensity: 1.05 }), sun: sun });
-          V3.effect.shadowColor = [0.27, 0.28, 0.22, 0.45];
+          V3.effect.shadowColor = [0.3, 0.3, 0.28, 0.62];
           // Interleaved with MapLibre, the shadow pass inherits MapLibre's depth range for 3D custom layers
           // ([0, <1]): the stored depths come out compressed and the whole scene reads as "in shadow". The shadow
           // passes get the full range while they draw.
@@ -820,7 +821,6 @@
             // Buildings only cast (shadow pass), the ground only receives (screen pass), trees do both.
             layerFilter: function (o) { var id = o.layer.id; return o.renderPass === "shadow" ? id !== "verde3d-ground" : id !== "verde3d-bld"; } });
           map.addControl(V3.overlay);
-          map.on("moveend", function () { if (styleId === "liberty-verde") syncVerde3d(); });
           V3.ok = true;
           applyState();
         }
@@ -830,6 +830,7 @@
             V3.haze = el("div", { class: "verde-haze", "aria-hidden": "true" });
             map.getContainer().insertBefore(V3.haze, map.getContainer().querySelector(".maplibregl-control-container"));
             map.on("pitch", updateHaze);
+            map.on("moveend", function () { if (styleId === "liberty-verde" || V3.flat) syncVerde3d(); });
           }
           var p = styleId === "liberty-verde" ? map.getPitch() : 0;
           V3.haze.style.opacity = String(Math.max(0, Math.min(1, (p - 10) / 45)));
@@ -838,7 +839,11 @@
         function syncVerde3d() {
           if (!map) return;
           updateHaze();
-          var on = styleId === "liberty-verde" && !globe; // deck's interleaved 3D: flat map only
+          // deck's interleaved 3D needs the flat map. With the globe on, Liberty Verde switches to the flat
+          // projection from zoom 13 (where the globe is already flat to the eye) and back below 12.5.
+          var wantFlat = styleId === "liberty-verde" && globe && (V3.flat ? map.getZoom() >= 12.5 : map.getZoom() >= 13);
+          if (wantFlat !== V3.flat) { V3.flat = wantFlat; map.setProjection({ type: globe && !wantFlat ? "globe" : "mercator" }); }
+          var on = styleId === "liberty-verde" && (!globe || V3.flat);
           if (styleId === "liberty-verde") {
             // With the 3D trees, the 2D tree patterns only below their zoom.
             ["verde_trees_wood", "verde_trees_park", "verde_trees_cemetery"].forEach(function (id, i) {
@@ -879,6 +884,10 @@
               loadOptions: V3_LOAD, binary: false, pickable: false, visible: show, beforeId: sym, maxRequests: 6,
               renderSubLayers: renderTile3d, updateTriggers: { renderSubLayers: key } }),
           ];
+          layers.push(new deck.MVTLayer({ id: "verde3d-osm", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(TREES_URL), minZoom: 14, maxZoom: 14, extent: extent,
+            binary: false, pickable: false, visible: show && w.tVis && w.tOp > 0, beforeId: sym, maxRequests: 6,
+            renderSubLayers: function (props) { var d = osmTrees(props.data, props.tile); return d && d.length ? treeLayer(props.id + "-t", d, V3.view.tOp) : null; },
+            updateTriggers: { renderSubLayers: key } }));
           overlays.filter(isTreeDataset).forEach(function (d) {
             layers.push(new deck.MVTLayer({ id: "verde3d-osm-" + d.id, datasetId: d.id, data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(d.url), minZoom: 14, maxZoom: 14, extent: extent,
               binary: false, pickable: false, visible: show && ovOp[d.id] > 0, beforeId: sym, renderSubLayers: renderOsmTile, updateTriggers: { renderSubLayers: key } }));
@@ -1319,6 +1328,7 @@
         var globeBtn = null;
         function setGlobe(on, apply) {
           globe = on;
+          V3.flat = false; // the Liberty Verde auto-flat starts over from the projection chosen here
           save("rd.globe", on);
           $("map").classList.toggle("flat", !on);
           if (globeBtn) { globeBtn.classList.toggle("ctrl-active", on); globeBtn.title = on ? "Vista piana" : "Vista globo"; }

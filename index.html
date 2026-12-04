@@ -604,7 +604,7 @@
         var V3_LOAD_BLD = { mvt: { layers: ["building"] } };
         var V3_TREE_RADIUS = 1600; // m from the view centre
         var V3_MINZOOM = 15;
-        var V3_TREE_MATERIAL = { ambient: 0.5, diffuse: 0.42, shininess: 1, specularColor: [0, 0, 0] };
+        var V3_TREE_MATERIAL = { ambient: 0.6, diffuse: 0.3, shininess: 1, specularColor: [0, 0, 0] };
         function loadDeck() {
           if (window.deck) return Promise.resolve(window.deck);
           return new Promise(function (resolve, reject) {
@@ -738,7 +738,7 @@
                   seen[i + ":" + j] = 1;
                   var sc = conf[2] * (0.75 + hash01(i, j, 3) * 0.55), tint = 0.88 + hash01(i, j, 4) * 0.2;
                   out.trees.push({ p: [lng(u), lat(v), 0], r: hash01(i, j, 5) * 360, s: sc, k: 0.85 + hash01(i, j, 6) * 0.35,
-                    c: [Math.min(255, 255 * tint), Math.min(255, 250 * tint), 235 * tint] });
+                    c: [Math.min(255, 255 * tint), Math.min(255, 250 * tint), 235 * tint], sp: pickSpecies(a.kind, hash01(i, j, 8), out.center[1]) });
                 }
               }
             }
@@ -756,14 +756,51 @@
             var u = f.geometry.coordinates[0], v = f.geometry.coordinates[1];
             if (u < 0 || u >= 1 || v < 0 || v >= 1) return;
             out.push({ p: [((tx + u) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + v)) / n))) * 180) / Math.PI, 0],
-              r: hash01(i, tx, ty) * 360, s: 0.85 + hash01(i, ty, tx) * 0.4, k: 1, c: [255, 250, 235] });
+              r: hash01(i, tx, ty) * 360, s: 0.85 + hash01(i, ty, tx) * 0.4, k: 1, c: [255, 250, 235],
+              sp: pickSpecies("osm", hash01(tx, i, ty), (Math.atan(Math.sinh(Math.PI * (1 - (2 * ty + 1) / n))) * 180) / Math.PI) });
           });
           return out;
         }
+        // Tree models built in Blender (tools/blender/trees.py -> assets/trees/trees.json): five species with
+        // their colour and soft shading baked into the vertices. Each tree gets a species from a fixed hash, by
+        // where it stands (woods, parks, OSM street trees; more stone pines in the south). If the file cannot be
+        // loaded, the built-in low-poly tree (treeMesh) is used for all.
+        var TREES_MODELS_URL = "./assets/trees/trees.json";
+        var V3_SPECIES = {
+          wood: [["latifoglia", 0.45], ["alta", 0.3], ["conifera", 0.25]],
+          park: [["latifoglia", 0.45], ["alberello", 0.25], ["alta", 0.15], ["pino", 0.15]],
+          osm: [["latifoglia", 0.4], ["alta", 0.25], ["alberello", 0.2], ["pino", 0.15]],
+          orchard: [["alberello", 1]],
+          cemetery: [["alta", 0.6], ["latifoglia", 0.4]],
+        };
+        function pickSpecies(kind, h, lat) {
+          var mix = V3_SPECIES[kind] || V3_SPECIES.osm, south = lat < 43.5 && (kind === "park" || kind === "osm");
+          if (south && h < 0.2) return "pino"; // stone pines are common in central and southern Italy
+          h = south ? (h - 0.2) / 0.8 : h;
+          for (var i = 0, acc = 0; i < mix.length; i++) { acc += mix[i][1]; if (h < acc) return mix[i][0]; }
+          return mix[0][0];
+        }
+        function loadTreeModels() {
+          return fetch(TREES_MODELS_URL).then(function (r) { if (!r.ok) throw new Error("alberi"); return r.json(); }).then(function (j) {
+            var out = {};
+            Object.keys(j).forEach(function (k) {
+              out[k] = { positions: { value: new Float32Array(j[k].positions), size: 3 }, normals: { value: new Float32Array(j[k].normals), size: 3 },
+                colors: { value: new Float32Array(j[k].colors), size: 3 } };
+            });
+            return out;
+          }).catch(function () { return null; });
+        }
         function treeLayer(id, data, opacity) {
-          return new deck.SimpleMeshLayer({ id: id, data: data, mesh: V3.mesh, getPosition: function (t) { return t.p; },
-            getOrientation: function (t) { return [0, t.r, 0]; }, getScale: function (t) { return [t.s, t.s, t.s * t.k]; },
-            getColor: function (t) { return t.c; }, material: V3_TREE_MATERIAL, opacity: opacity });
+          var props = { getPosition: function (t) { return t.p; }, getOrientation: function (t) { return [0, t.r, 0]; },
+            getScale: function (t) { return [t.s, t.s, t.s * t.k]; }, getColor: function (t) { return t.c; }, material: V3_TREE_MATERIAL, opacity: opacity };
+          if (!V3.models) return new deck.SimpleMeshLayer(Object.assign({ id: id, data: data, mesh: V3.mesh }, props));
+          if (!data.bySp) { // split once per tile by species
+            data.bySp = {};
+            data.forEach(function (t) { (data.bySp[t.sp] = data.bySp[t.sp] || []).push(t); });
+          }
+          return Object.keys(data.bySp).filter(function (k) { return V3.models[k]; }).map(function (k) {
+            return new deck.SimpleMeshLayer(Object.assign({ id: id + "-" + k, data: data.bySp[k], mesh: V3.models[k] }, props));
+          });
         }
         // From zoom 15 deck.gl draws the buildings itself (MapLibre's fill-extrusion only below): buildings, their
         // drawn outlines and the trees then share one depth space, so whatever is behind a wall stays hidden.
@@ -926,6 +963,7 @@
         }
         function initVerde3d() {
           V3.mesh = treeMesh();
+          loadTreeModels().then(function (m) { if (m) { V3.models = m; syncVerde3d(); } });
           // Shading light: same side as the shadows' sun but higher, so roofs stay the brightest faces, walls on
           // the sunny side a little darker, the others darker still. Shadows are drawn as geometry (bldTile).
           var sun = new deck.DirectionalLight({ color: [255, 252, 244], intensity: 1.15, direction: [-0.5, -0.55, -1.6] });
@@ -975,7 +1013,7 @@
           var ovOp = {};
           overlays.forEach(function (d) { var st = ov(d.id); ovOp[d.id] = st.visible ? Number(st.opacity) : 0; });
           V3.view = { bVis: bc ? bc.visible : base.visible, bOp: Number(bc ? bc.opacity : base.opacity), bCol: rgbOf(bc && bc.color) || rgbOf(VERDE.roof),
-            tVis: lc ? lc.visible : base.visible, tOp: Number(lc ? lc.opacity : base.opacity), lng: c.lng, lat: c.lat, ovOp: ovOp };
+            tVis: lc ? lc.visible : base.visible, tOp: Number(lc ? lc.opacity : base.opacity), lng: c.lng, lat: c.lat, ovOp: ovOp, m: !!V3.models };
           var key = JSON.stringify(V3.view);
           // Shadows and 3D trees from zoom 15, within a box around the centre (bounded work; far away the haze).
           var z = map.getZoom(), show = z >= V3_MINZOOM;

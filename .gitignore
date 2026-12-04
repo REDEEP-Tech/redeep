@@ -5,3 +5,4 @@ basemap/
 *.log
 .DS_Store
 Thumbs.db
+tools/blender/trees_preview.png

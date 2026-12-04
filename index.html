@@ -515,11 +515,11 @@
           layers.splice.apply(layers, [at, 0].concat(add));
           // Trees above the ground cover and water, below roads, buildings and labels.
           var trees = [
-            Object.assign({ id: "verde_trees_wood", type: "fill", minzoom: 12, filter: woodF,
+            Object.assign({ id: "verde_trees_wood", type: "fill", minzoom: 15, filter: woodF,
               paint: { "fill-pattern": ["step", ["zoom"], "verde-wood-s", 15, "verde-wood-m", 17, "verde-wood-l"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0, 13, 1] } }, src),
-            Object.assign({ id: "verde_trees_park", type: "fill", minzoom: 13, filter: parkF,
+            Object.assign({ id: "verde_trees_park", type: "fill", minzoom: 15, filter: parkF,
               paint: { "fill-pattern": ["step", ["zoom"], "verde-park-s", 15, "verde-park-m", 17, "verde-park-l"], "fill-opacity": ["interpolate", ["linear"], ["zoom"], 13, 0, 14, 1] } }, src),
-            { id: "verde_trees_cemetery", type: "fill", minzoom: 14, source: "openmaptiles", "source-layer": "landuse", filter: ["==", ["get", "class"], "cemetery"],
+            { id: "verde_trees_cemetery", type: "fill", minzoom: 15, source: "openmaptiles", "source-layer": "landuse", filter: ["==", ["get", "class"], "cemetery"],
               paint: { "fill-pattern": ["step", ["zoom"], "verde-park-m", 17, "verde-park-l"] } },
           ];
           var w = layers.map(function (l) { return l.id; }).indexOf("landcover_sand") + 1;
@@ -782,6 +782,77 @@
           return new deck.SolidPolygonLayer({ id: props.id + "-caster", data: data, extruded: true, getPolygon: function (b) { return b.polygon; },
             getElevation: function (b) { return b.h; }, getFillColor: [255, 255, 255] });
         }
+        // Drawn look of the reference model: a thin warm-grey stroke on the roof outline and on the building
+        // corners (vertical edges where the outline turns), pushed a few cm outwards so it does not sink into
+        // the walls; hidden edges stay hidden behind MapLibre's extrusions (shared depth buffer).
+        var V3_EDGE = { color: [100, 96, 88], width: 1.3, out: 0.18, minTurn: 0.06 }; // minTurn: 1 - cos(angle), ~20 deg
+        var edgeCache = new WeakMap();
+        // deck's depth for a point is a hair farther than MapLibre's for its extrusions, so a line on a roof edge
+        // loses the depth test: while the outlines draw, the depth range is squeezed towards the camera a little.
+        var V3_EDGE_DEPTH = 0.98;
+        function nearer(Base) {
+          return class extends Base {
+            draw(opts) {
+              var gl = map.getCanvas().getContext("webgl2") || map.getCanvas().getContext("webgl"), r = gl.getParameter(gl.DEPTH_RANGE);
+              gl.depthRange(r[0], r[0] + (r[1] - r[0]) * V3_EDGE_DEPTH);
+              try { return super.draw(opts); } finally { gl.depthRange(r[0], r[1]); }
+            }
+          };
+        }
+        var EdgePath = null;
+        function renderEdges(props) {
+          var content = props.data, tile = props.tile, w = V3.view;
+          if (!content || !w) return null;
+          var data = edgeCache.get(content);
+          if (!data) {
+            var n = Math.pow(2, tile.index.z), tx = tile.index.x, ty = tile.index.y;
+            var lat0 = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + 0.5)) / n))) * 180) / Math.PI;
+            var mU = (40075016.686 * Math.cos(lat0 * Math.PI / 180)) / n; // metres per tile unit (both axes, Mercator)
+            var ll = function (x, y) { return [((tx + x) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + y)) / n))) * 180) / Math.PI]; };
+            data = { roofs: [], corners: [] };
+            (Array.isArray(content) ? content : []).forEach(function (f) {
+              var pr = f.properties || {}, h = Math.max(3, +pr.render_height || 5), b = Math.max(0, +pr.render_min_height || 0);
+              polysOf(f.geometry).forEach(function (rings) {
+                rings.forEach(function (ring, ri) {
+                  var m = ring.length - 1; // closed ring: last point = first
+                  if (m < 3) return;
+                  var path = [];
+                  for (var i = 0; i < m; i++) {
+                    var p = ring[i], a = ring[(i + m - 1) % m], c = ring[(i + 1) % m];
+                    var e1x = p[0] - a[0], e1y = p[1] - a[1], e2x = c[0] - p[0], e2y = c[1] - p[1];
+                    var l1 = Math.hypot(e1x, e1y) || 1, l2 = Math.hypot(e2x, e2y) || 1;
+                    e1x /= l1; e1y /= l1; e2x /= l2; e2y /= l2;
+                    // outward = away from the polygon interior: normals of both edges, averaged (sign from winding)
+                    var nx = (e1y + e2y), ny = -(e1x + e2x), nl = Math.hypot(nx, ny) || 1, o = V3_EDGE.out / mU;
+                    var turn = 1 - (e1x * e2x + e1y * e2y);
+                    path.push([p[0] + (nx / nl) * o, p[1] + (ny / nl) * o, turn]);
+                  }
+                  // winding: flip the offset when it points into the solid (signed area; holes the other way)
+                  var area = 0;
+                  for (var k = 0; k < m; k++) area += ring[k][0] * ring[(k + 1) % m][1] - ring[(k + 1) % m][0] * ring[k][1];
+                  var roof = path.map(function (q, k) {
+                    var x = q[0], y = q[1];
+                    if ((area < 0) !== (ri > 0)) { x = 2 * ring[k][0] - x; y = 2 * ring[k][1] - y; }
+                    var g = ll(x, y);
+                    if (q[2] > V3_EDGE.minTurn) data.corners.push([[g[0], g[1], b], [g[0], g[1], h + 0.25]]);
+                    return [g[0], g[1], h + 0.25];
+                  });
+                  roof.push(roof[0]);
+                  data.roofs.push(roof);
+                });
+              });
+            });
+            edgeCache.set(content, data);
+          }
+          var col = V3_EDGE.color.concat([Math.round(230 * w.bOp)]);
+          if (!EdgePath) { EdgePath = nearer(deck.PathLayer); EdgePath.layerName = "EdgePath"; }
+          return [
+            new EdgePath({ id: props.id + "-roof", data: data.roofs, getPath: function (p) { return p; }, getColor: col,
+              getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false }),
+            new EdgePath({ id: props.id + "-corner", data: data.corners, getPath: function (p) { return p; }, getColor: col,
+              getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false }),
+          ];
+        }
         function renderTile3d(props) {
           var d = tile3d(props.data, props.tile), w = V3.view;
           if (!d || !w) return null;
@@ -818,8 +889,8 @@
             return preRender(opts);
           };
           V3.overlay = new deck.MapboxOverlay({ interleaved: true, effects: [V3.effect], layers: [],
-            // Buildings only cast (shadow pass), the ground only receives (screen pass), trees do both.
-            layerFilter: function (o) { var id = o.layer.id; return o.renderPass === "shadow" ? id !== "verde3d-ground" : id !== "verde3d-bld"; } });
+            // Buildings only cast (shadow pass), the ground and the building outlines only show (screen pass), trees do both.
+            layerFilter: function (o) { var id = o.layer.id; return o.renderPass === "shadow" ? id !== "verde3d-ground" && id !== "verde3d-edges" : id !== "verde3d-bld"; } });
           map.addControl(V3.overlay);
           V3.ok = true;
           applyState();
@@ -845,9 +916,10 @@
           if (wantFlat !== V3.flat) { V3.flat = wantFlat; map.setProjection({ type: globe && !wantFlat ? "globe" : "mercator" }); }
           var on = styleId === "liberty-verde" && (!globe || V3.flat);
           if (styleId === "liberty-verde") {
-            // With the 3D trees, the 2D tree patterns only below their zoom.
-            ["verde_trees_wood", "verde_trees_park", "verde_trees_cemetery"].forEach(function (id, i) {
-              if (map.getLayer(id)) map.setLayerZoomRange(id, [12, 13, 14][i], on && V3.ok ? V3_MINZOOM : 24);
+            // Far views: plain olive woods and lawns, no tree texture (a repeated pattern reads as noise from afar).
+            // From V3_MINZOOM the 3D trees; the 2D patterns only if deck.gl is not available.
+            ["verde_trees_wood", "verde_trees_park", "verde_trees_cemetery"].forEach(function (id) {
+              if (map.getLayer(id)) map.setLayerZoomRange(id, on && V3.ok ? 24 : V3_MINZOOM, 24);
             });
           }
           if (!on) { if (V3.overlay) V3.overlay.setProps({ layers: [], effects: [] }); return; }
@@ -869,6 +941,9 @@
           var r = Math.max(500, Math.min(1500, 1000 * Math.pow(2, 16 - z))), dLat = r / 111320, dLng = dLat / Math.cos(c.lat * Math.PI / 180);
           var extent = [c.lng - dLng, c.lat - dLat, c.lng + dLng, c.lat + dLat];
           var sym = (styleJson.layers.filter(function (l) { return l.type === "symbol"; })[0] || {}).id;
+          // The outlines go after MapLibre's 3D buildings (first label above them), or the roofs paint over them.
+          var ids = styleJson.layers.map(function (l) { return l.id; }), bi = ids.indexOf("building-3d");
+          var symB = (styleJson.layers.filter(function (l, i) { return l.type === "symbol" && i > bi; })[0] || {}).id;
           var w = V3.view;
           var layers = [
             // Transparent ground over the box: it only shows the shadows falling on it.
@@ -879,6 +954,10 @@
             new deck.MVTLayer({ id: "verde3d-bld", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
               loadOptions: V3_LOAD_BLD, binary: false, pickable: false, visible: show && w.bVis && w.bOp > 0, beforeId: sym, maxRequests: 6,
               renderSubLayers: renderBuildings, updateTriggers: { renderSubLayers: key } }),
+            // Drawn outlines of the same buildings (screen pass only).
+            new deck.MVTLayer({ id: "verde3d-edges", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
+              loadOptions: V3_LOAD_BLD, binary: false, pickable: false, visible: show && w.bVis && w.bOp > 0, beforeId: symB, maxRequests: 6,
+              renderSubLayers: renderEdges, updateTriggers: { renderSubLayers: key } }),
             // Trees and the ground that receives the shadows (small landcover/landuse data, plain GeoJSON).
             new deck.MVTLayer({ id: "verde3d", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
               loadOptions: V3_LOAD, binary: false, pickable: false, visible: show, beforeId: sym, maxRequests: 6,

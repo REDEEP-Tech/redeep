@@ -473,7 +473,7 @@
         // A thematic overlay of OSM natural=tree points (id/name with "alberi" or "tree"), when published,
         // is drawn with the same tree icon instead of circles.
         var VERDE = {
-          grass: "#c2c497", wood: "#a9b27f", edge: "#a7ab7c",
+          grass: "#aeae81", wood: "#989a6a", edge: "#9b9b6c",
           ground: "#ebe8e2", roof: "#eeebe4", wall: "#d4d1c9", haze: "#ece9e3",
           crownHi: "#b3bd84", crown: "#869859", crownLo: "#5b6a3a", trunk: "#4c3a15", shadow: "rgba(62,66,40,0.30)",
         };
@@ -507,8 +507,8 @@
           var at = layers.map(function (l) { return l.id; }).indexOf("landuse_residential") + 1;
           var src = { source: "openmaptiles", "source-layer": "landcover" };
           var add = [
-            Object.assign({ id: "verde_wood", type: "fill", filter: woodF, paint: { "fill-color": VERDE.wood, "fill-opacity": fade(0.45, 1), "fill-antialias": false } }, src),
-            Object.assign({ id: "verde_grass", type: "fill", filter: grassF, paint: { "fill-color": VERDE.grass, "fill-opacity": fade(0.4, 1), "fill-antialias": false } }, src),
+            Object.assign({ id: "verde_wood", type: "fill", filter: woodF, paint: { "fill-pattern": "verde-wood-tex", "fill-opacity": fade(0.45, 1), "fill-antialias": false } }, src),
+            Object.assign({ id: "verde_grass", type: "fill", filter: grassF, paint: { "fill-pattern": "verde-grass", "fill-opacity": fade(0.4, 1), "fill-antialias": false } }, src),
             Object.assign({ id: "verde_edge", type: "line", minzoom: 14, filter: ["any", woodF, parkF],
               paint: { "line-color": VERDE.edge, "line-width": ["interpolate", ["linear"], ["zoom"], 14, 0.5, 18, 1.5] } }, src),
           ];
@@ -561,6 +561,35 @@
           });
           return { data: ctx.getImageData(0, 0, c.width, c.height), pixelRatio: pr };
         }
+        // Lawn colours sampled from the reference (dark to light): a seamless grain of soft patches and fine
+        // speckle, 256 CSS px, drawn once. Woods use the same palette a little darker.
+        var VERDE_LAWN = ["#9b9b6c", "#a5a676", "#b0b086", "#b8b788", "#c0c093"];
+        function lawnPattern(palette, dim, seed) {
+          var N = 512, c = document.createElement("canvas");
+          c.width = c.height = N;
+          var ctx = c.getContext("2d"), img = ctx.createImageData(N, N), d = img.data;
+          var pal = palette.map(function (h) { var n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; });
+          // periodic value noise: lattice of g x g random values, wrapped, smooth interpolation
+          function layer(g, sd) {
+            var v = new Float32Array(g * g);
+            for (var i = 0; i < v.length; i++) v[i] = hash01(i, sd, seed);
+            return function (x, y) {
+              var fx = (x / N) * g, fy = (y / N) * g, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+              tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+              var a = v[(y0 % g) * g + (x0 % g)], b = v[(y0 % g) * g + ((x0 + 1) % g)], cc = v[((y0 + 1) % g) * g + (x0 % g)], dd = v[((y0 + 1) % g) * g + ((x0 + 1) % g)];
+              return (a + (b - a) * tx) + ((cc + (dd - cc) * tx) - (a + (b - a) * tx)) * ty;
+            };
+          }
+          var big = layer(4, 1), mid = layer(12, 2), fine = layer(48, 3);
+          for (var y = 0; y < N; y++) for (var x = 0; x < N; x++) {
+            var t = big(x, y) * 0.45 + mid(x, y) * 0.35 + fine(x, y) * 0.2 + (hash01(x, y, seed) - 0.5) * 0.18;
+            t = Math.max(0, Math.min(0.999, (t - 0.2) / 0.6)) * (pal.length - 1);
+            var k = Math.floor(t), f = t - k, A = pal[k], B = pal[Math.min(pal.length - 1, k + 1)], o = (y * N + x) * 4;
+            for (var ch = 0; ch < 3; ch++) d[o + ch] = (A[ch] + (B[ch] - A[ch]) * f) * dim;
+            d[o + 3] = 255;
+          }
+          return { data: img, pixelRatio: 2 };
+        }
         var verdeImages = null;
         function verdeImage(id) {
           if (!verdeImages) {
@@ -574,6 +603,8 @@
               "verde-park-s": function () { return treePattern(48, 2.6, 2, 17); },
               "verde-park-m": function () { return treePattern(96, 5, 2, 19); },
               "verde-park-l": function () { return treePattern(192, 10, 2, 23); },
+              "verde-grass": function () { return lawnPattern(VERDE_LAWN, 1, 29); },
+              "verde-wood-tex": function () { return lawnPattern(VERDE_LAWN, 0.88, 31); },
               "verde-tree": function () { return { data: one.getContext("2d").getImageData(0, 0, 64, 80), pixelRatio: 2 }; },
             };
           }

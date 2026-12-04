@@ -812,7 +812,8 @@
             polysOf(f.geometry).forEach(function (rings) {
               out.solids.push({ polygon: rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1]).slice(0, 2); }); }), h: h });
               var dx = sx * h, dy = sy * h;
-              out.shadows.push(rings[0].map(function (q) { return ll(q[0] + dx, q[1] + dy, 0.05); }));
+              // the roof outline moved along the sun (courtyards stay open), plus the strips swept by the walls below
+              out.shadows.push(rings.map(function (r) { return r.map(function (q) { return ll(q[0] + dx, q[1] + dy, 0.05); }); }));
               rings.forEach(function (ring, ri) {
                 var m = ring.length - 1; // closed ring: last point = first
                 if (m < 3) return;
@@ -831,9 +832,10 @@
                   if (inTile(p[0], p[1]) && 1 - (e1x * e2x + e1y * e2y) > V3_EDGE.minTurn) out.corners.push([ll(x, y, b), ll(x, y, h + V3_EDGE.lift)]);
                   // edge i -> i+1: drawn by the tile holding its midpoint, never along a tile cut
                   keep.push(inTile((p[0] + c[0]) / 2, (p[1] + c[1]) / 2) && !onBorder(p, c));
-                  // shadow side of the wall: the strip it sweeps on the ground (only walls facing away from the sun)
+                  // shadow side of the wall: the strip it sweeps on the ground (walls facing away from the sun,
+                  // courtyard walls included: their outward side faces into the courtyard)
                   var wx = e2y * sgn, wy = -e2x * sgn;
-                  if (ri === 0 && wx * dx + wy * dy > 0) out.shadows.push([ll(p[0], p[1], 0.05), ll(c[0], c[1], 0.05), ll(c[0] + dx, c[1] + dy, 0.05), ll(p[0] + dx, p[1] + dy, 0.05)]);
+                  if (wx * dx + wy * dy > 0) out.shadows.push([ll(p[0], p[1], 0.05), ll(c[0], c[1], 0.05), ll(c[0] + dx, c[1] + dy, 0.05), ll(p[0] + dx, p[1] + dy, 0.05)]);
                 }
                 // runs of kept edges become open paths (a fully kept ring is one closed path)
                 var first = keep.indexOf(false);

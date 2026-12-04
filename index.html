@@ -604,7 +604,7 @@
         var V3_LOAD_BLD = { mvt: { layers: ["building"] } };
         var V3_TREE_RADIUS = 1600; // m from the view centre
         var V3_MINZOOM = 15;
-        var V3_TREE_MATERIAL = { ambient: 0.55, diffuse: 0.6, shininess: 0, specularColor: [0, 0, 0] };
+        var V3_TREE_MATERIAL = { ambient: 0.5, diffuse: 0.42, shininess: 1, specularColor: [0, 0, 0] };
         function loadDeck() {
           if (window.deck) return Promise.resolve(window.deck);
           return new Promise(function (resolve, reject) {
@@ -695,8 +695,9 @@
         /** Trees of one tile, in lng/lat; computed once per tile. */
         function tile3d(content, tile) {
           if (!content) return null;
-          var hit = V3.cache.get(content);
-          if (hit) return hit;
+          return cachedTile(tileKey("lc", tile), function () { return tile3dMake(content, tile); });
+        }
+        function tile3dMake(content, tile) {
           var z = tile.index.z, tx = tile.index.x, ty = tile.index.y, n = Math.pow(2, z);
           var lng = function (u) { return ((tx + u) / n) * 360 - 180; };
           var lat = function (v) { return (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + v)) / n))) * 180) / Math.PI; };
@@ -742,12 +743,13 @@
               }
             }
           });
-          V3.cache.set(content, out);
           return out;
         }
-        function osmTrees(content, tile) {
-          var hit = content && V3.cache.get(content);
-          if (hit || !content) return hit || null;
+        function osmTrees(content, tile, src) {
+          if (!content) return null;
+          return cachedTile(tileKey(src || "osm", tile), function () { return osmTreesMake(content, tile); });
+        }
+        function osmTreesMake(content, tile) {
           var n = Math.pow(2, tile.index.z), tx = tile.index.x, ty = tile.index.y, out = [];
           (Array.isArray(content) ? content : []).forEach(function (f, i) {
             if (!f.geometry || f.geometry.type !== "Point") return;
@@ -756,7 +758,6 @@
             out.push({ p: [((tx + u) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + v)) / n))) * 180) / Math.PI, 0],
               r: hash01(i, tx, ty) * 360, s: 0.85 + hash01(i, ty, tx) * 0.4, k: 1, c: [255, 250, 235] });
           });
-          V3.cache.set(content, out);
           return out;
         }
         function treeLayer(id, data, opacity) {
@@ -764,134 +765,172 @@
             getOrientation: function (t) { return [0, t.r, 0]; }, getScale: function (t) { return [t.s, t.s, t.s * t.k]; },
             getColor: function (t) { return t.c; }, material: V3_TREE_MATERIAL, opacity: opacity });
         }
-        function renderBuildings(props) {
-          var content = props.data, tile = props.tile, w = V3.view;
-          if (!content || !w) return null;
-          var data = V3.cache.get(content);
-          if (!data) {
-            var n = Math.pow(2, tile.index.z), tx = tile.index.x, ty = tile.index.y;
-            var ll = function (p) { return [((tx + p[0]) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + p[1])) / n))) * 180) / Math.PI]; };
-            data = [];
-            (Array.isArray(content) ? content : []).forEach(function (f) {
-              var h = Math.max(3, +(f.properties || {}).render_height || 5);
-              polysOf(f.geometry).forEach(function (rings) { data.push({ polygon: rings.map(function (r) { return r.map(ll); }), h: h }); });
-            });
-            V3.cache.set(content, data);
-          }
-          // Drawn only into the shadow map (see layerFilter): what shows is MapLibre's own fill-extrusion.
-          return new deck.SolidPolygonLayer({ id: props.id + "-caster", data: data, extruded: true, getPolygon: function (b) { return b.polygon; },
-            getElevation: function (b) { return b.h; }, getFillColor: [255, 255, 255] });
+        // From zoom 15 deck.gl draws the buildings itself (MapLibre's fill-extrusion only below): buildings, their
+        // drawn outlines and the trees then share one depth space, so whatever is behind a wall stays hidden.
+        // Shadows are not a shadow map (stair-stepped at this scale) but vector shapes: each building's footprint
+        // swept along the sun's direction up to its height, laid on the ground, crisp at any zoom. Overlapping
+        // shadows do not add up: they are drawn at one height with a strict depth test (the first one wins).
+        var V3_SUN = [-1, -1.1, -0.85]; // direction of the sun's rays for the shadows (east, north, up)
+        var V3_SHADOW = [58, 62, 46, 92];
+        var V3_BLD_MATERIAL = { ambient: 0.82, diffuse: 0.13, shininess: 1, specularColor: [0, 0, 0] };
+        var V3_EDGE = { color: [92, 88, 80], width: 1.4, out: 0.2, lift: 0.5, minTurn: 0.06 }; // minTurn: 1 - cos(angle), ~20 deg
+        var V3_BLD_RADIUS = 1800; // m from the view centre: deck buildings; farther, MapLibre's flat footprints under the haze
+        // Per-tile results by source and tile index: the shadow layers and the solid layers read the same tiles
+        // (parsed twice by deck), the geometry is built once.
+        var tileCache = new Map();
+        function cachedTile(key, make) {
+          if (tileCache.has(key)) return tileCache.get(key);
+          var v = make();
+          tileCache.set(key, v);
+          if (tileCache.size > 240) tileCache.delete(tileCache.keys().next().value);
+          return v;
         }
-        // Drawn look of the reference model: a thin warm-grey stroke on the roof outline and on the building
-        // corners (vertical edges where the outline turns), pushed a few cm outwards so it does not sink into
-        // the walls; hidden edges stay hidden behind MapLibre's extrusions (shared depth buffer).
-        var V3_EDGE = { color: [100, 96, 88], width: 1.3, out: 0.18, minTurn: 0.06 }; // minTurn: 1 - cos(angle), ~20 deg
-        var edgeCache = new WeakMap();
-        // deck's depth for a point is a hair farther than MapLibre's for its extrusions, so a line on a roof edge
-        // loses the depth test: while the outlines draw, the depth range is squeezed towards the camera a little.
-        var V3_EDGE_DEPTH = 0.98;
-        function nearer(Base) {
-          return class extends Base {
-            draw(opts) {
-              var gl = map.getCanvas().getContext("webgl2") || map.getCanvas().getContext("webgl"), r = gl.getParameter(gl.DEPTH_RANGE);
-              gl.depthRange(r[0], r[0] + (r[1] - r[0]) * V3_EDGE_DEPTH);
-              try { return super.draw(opts); } finally { gl.depthRange(r[0], r[1]); }
-            }
+        var tileKey = function (src, tile) { return src + ":" + tile.index.z + "/" + tile.index.x + "/" + tile.index.y; };
+        function tileGeo(tile) {
+          var n = Math.pow(2, tile.index.z), tx = tile.index.x, ty = tile.index.y;
+          var lat0 = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + 0.5)) / n))) * 180) / Math.PI;
+          return {
+            mU: (40075016.686 * Math.cos(lat0 * Math.PI / 180)) / n, // metres per tile unit (both axes)
+            ll: function (x, y, z) { return [((tx + x) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + y)) / n))) * 180) / Math.PI, z || 0]; },
           };
         }
-        var EdgePath = null;
-        function renderEdges(props) {
-          var content = props.data, tile = props.tile, w = V3.view;
-          if (!content || !w) return null;
-          var data = edgeCache.get(content);
-          if (!data) {
-            var n = Math.pow(2, tile.index.z), tx = tile.index.x, ty = tile.index.y;
-            var lat0 = (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + 0.5)) / n))) * 180) / Math.PI;
-            var mU = (40075016.686 * Math.cos(lat0 * Math.PI / 180)) / n; // metres per tile unit (both axes, Mercator)
-            var ll = function (x, y) { return [((tx + x) / n) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + y)) / n))) * 180) / Math.PI]; };
-            data = { roofs: [], corners: [] };
-            (Array.isArray(content) ? content : []).forEach(function (f) {
-              var pr = f.properties || {}, h = Math.max(3, +pr.render_height || 5), b = Math.max(0, +pr.render_min_height || 0);
-              polysOf(f.geometry).forEach(function (rings) {
-                rings.forEach(function (ring, ri) {
-                  var m = ring.length - 1; // closed ring: last point = first
-                  if (m < 3) return;
-                  var path = [];
-                  for (var i = 0; i < m; i++) {
-                    var p = ring[i], a = ring[(i + m - 1) % m], c = ring[(i + 1) % m];
-                    var e1x = p[0] - a[0], e1y = p[1] - a[1], e2x = c[0] - p[0], e2y = c[1] - p[1];
-                    var l1 = Math.hypot(e1x, e1y) || 1, l2 = Math.hypot(e2x, e2y) || 1;
-                    e1x /= l1; e1y /= l1; e2x /= l2; e2y /= l2;
-                    // outward = away from the polygon interior: normals of both edges, averaged (sign from winding)
-                    var nx = (e1y + e2y), ny = -(e1x + e2x), nl = Math.hypot(nx, ny) || 1, o = V3_EDGE.out / mU;
-                    var turn = 1 - (e1x * e2x + e1y * e2y);
-                    path.push([p[0] + (nx / nl) * o, p[1] + (ny / nl) * o, turn]);
-                  }
-                  // winding: flip the offset when it points into the solid (signed area; holes the other way)
-                  var area = 0;
-                  for (var k = 0; k < m; k++) area += ring[k][0] * ring[(k + 1) % m][1] - ring[(k + 1) % m][0] * ring[k][1];
-                  var roof = path.map(function (q, k) {
-                    var x = q[0], y = q[1];
-                    if ((area < 0) !== (ri > 0)) { x = 2 * ring[k][0] - x; y = 2 * ring[k][1] - y; }
-                    var g = ll(x, y);
-                    if (q[2] > V3_EDGE.minTurn) data.corners.push([[g[0], g[1], b], [g[0], g[1], h + 0.25]]);
-                    return [g[0], g[1], h + 0.25];
-                  });
-                  roof.push(roof[0]);
-                  data.roofs.push(roof);
-                });
+        var inTile = function (x, y) { return x >= 0 && x < 1 && y >= 0 && y < 1; };
+        var onBorder = function (a, b) { // both ends on the same tile edge: a cut made by the tiling, not a wall
+          var e = 1e-7;
+          return (Math.abs(a[0] - b[0]) < e && (a[0] <= e || a[0] >= 1 - e)) || (Math.abs(a[1] - b[1]) < e && (a[1] <= e || a[1] >= 1 - e));
+        };
+        /** Buildings of one tile: solids, outline paths, corner lines and ground shadows (lng/lat), once per tile. */
+        function bldTile(content, tile) {
+          return cachedTile(tileKey("bld", tile), function () { return bldTileMake(content, tile); });
+        }
+        function bldTileMake(content, tile) {
+          var g = tileGeo(tile), mU = g.mU, ll = g.ll;
+          var sx = (V3_SUN[0] / -V3_SUN[2]) / mU, sy = -(V3_SUN[1] / -V3_SUN[2]) / mU; // ground shift per metre of height, tile units
+          var out = { solids: [], paths: [], corners: [], shadows: [] };
+          (Array.isArray(content) ? content : []).forEach(function (f) {
+            var pr = f.properties || {}, h = Math.max(3, +pr.render_height || 5), b = Math.max(0, +pr.render_min_height || 0);
+            polysOf(f.geometry).forEach(function (rings) {
+              out.solids.push({ polygon: rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1]).slice(0, 2); }); }), h: h });
+              var dx = sx * h, dy = sy * h;
+              out.shadows.push(rings[0].map(function (q) { return ll(q[0] + dx, q[1] + dy, 0.05); }));
+              rings.forEach(function (ring, ri) {
+                var m = ring.length - 1; // closed ring: last point = first
+                if (m < 3) return;
+                var area = 0;
+                for (var k = 0; k < m; k++) area += ring[k][0] * ring[k + 1][1] - ring[k + 1][0] * ring[k][1];
+                var sgn = ((area < 0) !== (ri > 0)) ? -1 : 1; // +1: (ey, -ex) points out of the solid
+                var pts = [], keep = [];
+                for (var i = 0; i < m; i++) {
+                  var p = ring[i], a = ring[(i + m - 1) % m], c = ring[i + 1];
+                  var e1x = p[0] - a[0], e1y = p[1] - a[1], e2x = c[0] - p[0], e2y = c[1] - p[1];
+                  var l1 = Math.hypot(e1x, e1y) || 1, l2 = Math.hypot(e2x, e2y) || 1;
+                  e1x /= l1; e1y /= l1; e2x /= l2; e2y /= l2;
+                  var nx = (e1y + e2y) * sgn, ny = -(e1x + e2x) * sgn, nl = Math.hypot(nx, ny) || 1, o = V3_EDGE.out / mU;
+                  var x = p[0] + (nx / nl) * o, y = p[1] + (ny / nl) * o;
+                  pts.push(ll(x, y, h + V3_EDGE.lift));
+                  if (inTile(p[0], p[1]) && 1 - (e1x * e2x + e1y * e2y) > V3_EDGE.minTurn) out.corners.push([ll(x, y, b), ll(x, y, h + V3_EDGE.lift)]);
+                  // edge i -> i+1: drawn by the tile holding its midpoint, never along a tile cut
+                  keep.push(inTile((p[0] + c[0]) / 2, (p[1] + c[1]) / 2) && !onBorder(p, c));
+                  // shadow side of the wall: the strip it sweeps on the ground (only walls facing away from the sun)
+                  var wx = e2y * sgn, wy = -e2x * sgn;
+                  if (ri === 0 && wx * dx + wy * dy > 0) out.shadows.push([ll(p[0], p[1], 0.05), ll(c[0], c[1], 0.05), ll(c[0] + dx, c[1] + dy, 0.05), ll(p[0] + dx, p[1] + dy, 0.05)]);
+                }
+                // runs of kept edges become open paths (a fully kept ring is one closed path)
+                var first = keep.indexOf(false);
+                if (first < 0) { out.paths.push(pts.concat([pts[0]])); return; }
+                var run = null;
+                for (var j = 1; j <= m; j++) {
+                  var e = (first + j) % m;
+                  if (keep[e]) { if (!run) run = [pts[e]]; run.push(pts[(e + 1) % m]); }
+                  else if (run) { out.paths.push(run); run = null; }
+                }
+                if (run) out.paths.push(run);
               });
             });
-            edgeCache.set(content, data);
-          }
-          var col = V3_EDGE.color.concat([Math.round(230 * w.bOp)]);
-          if (!EdgePath) { EdgePath = nearer(deck.PathLayer); EdgePath.layerName = "EdgePath"; }
+          });
+          return out;
+        }
+        // Each pixel is darkened once per frame however many shadows cover it: the shadows mark bit 7 of the
+        // stencil buffer and skip pixels already marked (stencil state through the layer parameters). The bit is cleared at the first shadow drawn in a frame
+        // (MapLibre's own tile masks use the low bits and are rewritten every frame).
+        var ShadowPolygons = null, shadowFrame = { n: 0, cleared: -1 };
+        function shadowClass() {
+          if (ShadowPolygons) return ShadowPolygons;
+          ShadowPolygons = class extends deck.SolidPolygonLayer {
+            draw(opts) {
+              var gl = map.getCanvas().getContext("webgl2") || map.getCanvas().getContext("webgl");
+              if (shadowFrame.cleared !== shadowFrame.n) {
+                var wmask = gl.getParameter(gl.STENCIL_WRITEMASK);
+                gl.stencilMask(0x80); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT); gl.stencilMask(wmask);
+                shadowFrame.cleared = shadowFrame.n;
+              }
+              return super.draw(opts);
+            }
+          };
+          ShadowPolygons.layerName = "ShadowPolygons";
+          return ShadowPolygons;
+        }
+        function shadowLayer(id, data, opacity) {
+          var Cls = shadowClass();
+          return new Cls({ id: id, data: data, getPolygon: function (p) { return p; },
+            getFillColor: V3_SHADOW.slice(0, 3).concat([Math.round(V3_SHADOW[3] * opacity)]),
+            // pass where bit 7 is still 0, then flip it to 1 (luma's stencil reference is 0)
+            parameters: { depthWriteEnabled: false, stencilReadMask: 0x80, stencilWriteMask: 0x80, stencilCompare: "equal",
+              stencilPassOperation: "invert", stencilFailOperation: "keep", stencilDepthFailOperation: "keep" } });
+        }
+        function renderBuildings(props) {
+          var w = V3.view;
+          if (!props.data || !w) return null;
+          var d = bldTile(props.data, props.tile), col = V3_EDGE.color.concat([Math.round(235 * w.bOp)]);
+          var line = { getPath: function (p) { return p; }, getColor: col, getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false };
+          if (props.shadowOnly) return shadowLayer(props.id + "-shadow", d.shadows, w.bOp);
           return [
-            new EdgePath({ id: props.id + "-roof", data: data.roofs, getPath: function (p) { return p; }, getColor: col,
-              getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false }),
-            new EdgePath({ id: props.id + "-corner", data: data.corners, getPath: function (p) { return p; }, getColor: col,
-              getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false }),
+            new deck.SolidPolygonLayer({ id: props.id + "-solid", data: d.solids, extruded: true, getPolygon: function (b) { return b.polygon; },
+              getElevation: function (b) { return b.h; }, getFillColor: w.bCol, material: V3_BLD_MATERIAL, opacity: w.bOp }),
+            new deck.PathLayer(Object.assign({ id: props.id + "-roof", data: d.paths }, line)),
+            new deck.PathLayer(Object.assign({ id: props.id + "-corner", data: d.corners }, line)),
           ];
+        }
+        /** Ground shadow of each tree: its crown (a ball) projected along the sun, an ellipse. */
+        function treeShadows(trees) {
+          var sx = V3_SUN[0] / -V3_SUN[2], sy = V3_SUN[1] / -V3_SUN[2], L = Math.hypot(sx, sy), ux = sx / L, uy = sy / L;
+          var stretch = Math.sqrt(1 + L * L);
+          return trees.map(function (t) {
+            var lat = t.p[1], kx = 1 / (111320 * Math.cos(lat * Math.PI / 180)), ky = 1 / 111320;
+            var hc = 4.4 * t.s * t.k, r = 2.2 * t.s, cx = sx * hc, cy = sy * hc, pts = [];
+            for (var i = 0; i < 10; i++) {
+              var a = (i / 10) * Math.PI * 2, px = Math.cos(a) * r * stretch, py = Math.sin(a) * r;
+              var ex = cx + px * ux - py * uy, ey = cy + px * uy + py * ux;
+              pts.push([t.p[0] + ex * kx, t.p[1] + ey * ky, 0.05]);
+            }
+            return pts;
+          });
+        }
+        function treesOrShadows(props, id, trees, opacity) {
+          if (!props.shadowOnly) return treeLayer(id, trees, opacity);
+          if (!trees.shadows) trees.shadows = treeShadows(trees);
+          return shadowLayer(id + "-shadow", trees.shadows, opacity);
         }
         function renderTile3d(props) {
           var d = tile3d(props.data, props.tile), w = V3.view;
           if (!d || !w) return null;
           var near = Math.hypot((d.center[0] - w.lng) * 111320 * Math.cos(w.lat * Math.PI / 180), (d.center[1] - w.lat) * 111320) < V3_TREE_RADIUS;
           var trees = d.trees.length && near && w.tVis && w.tOp > 0;
-          return trees ? treeLayer(props.id + "-trees", d.trees, w.tOp) : null;
+          return trees ? treesOrShadows(props, props.id + "-trees", d.trees, w.tOp) : null;
         }
         function renderOsmTile(props) {
-          var d = osmTrees(props.data, props.tile), w = V3.view;
-          return d && d.length ? treeLayer(props.id + "-t", d, w.tOp * w.ovOp[props.datasetId]) : null;
+          var d = osmTrees(props.data, props.tile, props.datasetId), w = V3.view;
+          return d && d.length ? treesOrShadows(props, props.id + "-t", d, w.tOp * w.ovOp[props.datasetId]) : null;
         }
         function initVerde3d() {
           V3.mesh = treeMesh();
-          // Sun from the upper left (north-west), fairly low: long, soft shadows towards the south-east.
-          var sun = new deck.DirectionalLight({ color: [255, 252, 244], intensity: 1.15, direction: [-1, -1.1, -0.85], _shadow: true });
+          // Shading light: same side as the shadows' sun but higher, so roofs stay the brightest faces, walls on
+          // the sunny side a little darker, the others darker still. Shadows are drawn as geometry (bldTile).
+          var sun = new deck.DirectionalLight({ color: [255, 252, 244], intensity: 1.15, direction: [-0.5, -0.55, -1.6] });
           V3.effect = new deck.LightingEffect({ ambient: new deck.AmbientLight({ color: [255, 255, 255], intensity: 1.05 }), sun: sun });
-          V3.effect.shadowColor = [0.3, 0.3, 0.28, 0.62];
-          // Interleaved with MapLibre, the shadow pass inherits MapLibre's depth range for 3D custom layers
-          // ([0, <1]): the stored depths come out compressed and the whole scene reads as "in shadow". The shadow
-          // passes get the full range while they draw.
-          var gl = map.getCanvas().getContext("webgl2") || map.getCanvas().getContext("webgl");
-          var preRender = V3.effect.preRender.bind(V3.effect);
-          V3.effect.preRender = function (opts) {
-            V3.effect.shadowPasses.forEach(function (pass) {
-              if (pass.__verde) return;
-              var render = pass.render;
-              pass.render = function (o) {
-                var range = gl.getParameter(gl.DEPTH_RANGE);
-                gl.depthRange(0, 1);
-                try { return render.call(pass, o); } finally { gl.depthRange(range[0], range[1]); }
-              };
-              pass.__verde = true;
-            });
-            return preRender(opts);
-          };
-          V3.overlay = new deck.MapboxOverlay({ interleaved: true, effects: [V3.effect], layers: [],
-            // Buildings only cast (shadow pass), the ground and the building outlines only show (screen pass), trees do both.
-            layerFilter: function (o) { var id = o.layer.id; return o.renderPass === "shadow" ? id !== "verde3d-ground" && id !== "verde3d-edges" : id !== "verde3d-bld"; } });
+          V3.overlay = new deck.MapboxOverlay({ interleaved: true, effects: [V3.effect], layers: [] });
           map.addControl(V3.overlay);
+          map.on("render", function () { shadowFrame.n++; });
           V3.ok = true;
           applyState();
         }
@@ -940,38 +979,36 @@
           var z = map.getZoom(), show = z >= V3_MINZOOM;
           var r = Math.max(500, Math.min(1500, 1000 * Math.pow(2, 16 - z))), dLat = r / 111320, dLng = dLat / Math.cos(c.lat * Math.PI / 180);
           var extent = [c.lng - dLng, c.lat - dLat, c.lng + dLng, c.lat + dLat];
-          var sym = (styleJson.layers.filter(function (l) { return l.type === "symbol"; })[0] || {}).id;
-          // The outlines go after MapLibre's 3D buildings (first label above them), or the roofs paint over them.
-          var ids = styleJson.layers.map(function (l) { return l.id; }), bi = ids.indexOf("building-3d");
-          var symB = (styleJson.layers.filter(function (l, i) { return l.type === "symbol" && i > bi; })[0] || {}).id;
-          var w = V3.view;
+          // deck draws above MapLibre's buildings (2D footprints and 3D) and below the labels that come after them:
+          // the first label of the style may sit below the building footprints, which would then cover deck's roofs.
+          var bi = Math.max.apply(null, ["building", "building-3d"].map(function (id) { return styleJson.layers.map(function (l) { return l.id; }).indexOf(id); }));
+          var sym = (styleJson.layers.filter(function (l, i) { return l.type === "symbol" && i > bi; })[0] || {}).id;
+          var w = V3.view, bOn = show && w.bVis && w.bOp > 0;
+          // deck's buildings replace MapLibre's extrusions from V3_MINZOOM; farther than the deck box, the flat footprints.
+          if (map.getLayer("building-3d")) map.setLayerZoomRange("building-3d", 14, bOn ? V3_MINZOOM : 24);
+          if (map.getLayer("building")) map.setLayerZoomRange("building", 13, bOn ? 24 : 14);
+          var vb = map.getBounds(), bLat = V3_BLD_RADIUS / 111320, bLng = bLat / Math.cos(c.lat * Math.PI / 180);
+          var extentB = [Math.max(vb.getWest(), c.lng - bLng), Math.max(vb.getSouth(), c.lat - bLat), Math.min(vb.getEast(), c.lng + bLng), Math.min(vb.getNorth(), c.lat + bLat)];
           var layers = [
-            // Transparent ground over the box: it only shows the shadows falling on it.
-            new deck.SolidPolygonLayer({ id: "verde3d-ground", data: [[[extent[0], extent[1]], [extent[2], extent[1]], [extent[2], extent[3]], [extent[0], extent[3]]]],
-              getPolygon: function (p) { return p; }, getFillColor: [0, 0, 0, 0], visible: show && (w.bVis || w.tVis), beforeId: sym }),
-            // Buildings as shadow casters, extruded from render_height (lng/lat: deck's binary tile-local path
-            // gives wrong shadows).
-            new deck.MVTLayer({ id: "verde3d-bld", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
-              loadOptions: V3_LOAD_BLD, binary: false, pickable: false, visible: show && w.bVis && w.bOp > 0, beforeId: sym, maxRequests: 6,
+            new deck.MVTLayer({ id: "verde3d-bld", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extentB,
+              loadOptions: V3_LOAD_BLD, binary: false, pickable: false, visible: bOn, beforeId: sym, maxRequests: 6,
               renderSubLayers: renderBuildings, updateTriggers: { renderSubLayers: key } }),
-            // Drawn outlines of the same buildings (screen pass only).
-            new deck.MVTLayer({ id: "verde3d-edges", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
-              loadOptions: V3_LOAD_BLD, binary: false, pickable: false, visible: show && w.bVis && w.bOp > 0, beforeId: symB, maxRequests: 6,
-              renderSubLayers: renderEdges, updateTriggers: { renderSubLayers: key } }),
-            // Trees and the ground that receives the shadows (small landcover/landuse data, plain GeoJSON).
+            // Trees in woods and parks (small landcover/landuse data, plain GeoJSON).
             new deck.MVTLayer({ id: "verde3d", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(PMTILES_URL), minZoom: 14, maxZoom: 14, extent: extent,
               loadOptions: V3_LOAD, binary: false, pickable: false, visible: show, beforeId: sym, maxRequests: 6,
               renderSubLayers: renderTile3d, updateTriggers: { renderSubLayers: key } }),
           ];
           layers.push(new deck.MVTLayer({ id: "verde3d-osm", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(TREES_URL), minZoom: 14, maxZoom: 14, extent: extent,
             binary: false, pickable: false, visible: show && w.tVis && w.tOp > 0, beforeId: sym, maxRequests: 6,
-            renderSubLayers: function (props) { var d = osmTrees(props.data, props.tile); return d && d.length ? treeLayer(props.id + "-t", d, V3.view.tOp) : null; },
+            renderSubLayers: function (props) { var d = osmTrees(props.data, props.tile, "osm"); return d && d.length ? treesOrShadows(props, props.id + "-t", d, V3.view.tOp) : null; },
             updateTriggers: { renderSubLayers: key } }));
           overlays.filter(isTreeDataset).forEach(function (d) {
             layers.push(new deck.MVTLayer({ id: "verde3d-osm-" + d.id, datasetId: d.id, data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(d.url), minZoom: 14, maxZoom: 14, extent: extent,
               binary: false, pickable: false, visible: show && ovOp[d.id] > 0, beforeId: sym, renderSubLayers: renderOsmTile, updateTriggers: { renderSubLayers: key } }));
           });
-          V3.overlay.setProps({ layers: layers, effects: [V3.effect] });
+          // Shadows first, on the ground: buildings and trees drawn afterwards cover them where they stand in front.
+          var shadows = layers.map(function (l) { return l.clone({ id: l.id + "-sh", shadowOnly: true }); });
+          V3.overlay.setProps({ layers: shadows.concat(layers), effects: [V3.effect] });
         }
 
         // Opacity goes through paint properties (so each component can have its own): the outputs of zoom

@@ -1139,7 +1139,9 @@
         }
 
         // ------------------------------------------------------------------ overlays (manifest)
-        function ov(id) { return ovState[id] || (ovState[id] = { visible: true, opacity: 1 }); }
+        // Thematic layers start hidden: the catalog publishes dozens, the user turns on the ones needed
+        // (or opens a link with #overlay=<id>). Choices made in the panel stay in localStorage.
+        function ov(id) { return ovState[id] || (ovState[id] = { visible: false, opacity: 1 }); }
         function ovLayerIds(d) {
           var ids = [];
           d.layers.forEach(function (vl, n) { ["fill", "line", "circle", "tree"].forEach(function (t) { ids.push("ovl-" + d.id + "-" + n + "-" + t); }); });

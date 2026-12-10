@@ -925,6 +925,103 @@
         var V3_BLD_MATERIAL = { ambient: 0.82, diffuse: 0.13, shininess: 1, specularColor: [0, 0, 0] };
         var V3_EDGE = { color: [112, 107, 98], width: 1.1, out: 0.2, lift: 0.5, minTurn: 0.06 }; // minTurn: 1 - cos(angle), ~20 deg
         var V3_BLD_RADIUS = 1800; // m from the view centre: deck buildings; farther, MapLibre's flat footprints under the haze
+        // ------------------------------------------------------------------ heights from the elevation tiles
+        // The terrain archives (Terrarium, lossless WebP, 512 px) decoded in the page at their max zoom: the 3D
+        // layers stand on the same surface MapLibre draws, and a click reads the height of the point.
+        // demZ: MapLibre's own sampling (pixel i at coordinate i), so nothing sinks or floats; demQuery: pixel
+        // centres (the cell the value describes), for the height shown to the user. 0 m where the archive has no tile.
+        var DEM = { tiles: new Map(), loads: {}, ver: 0, pm: {}, timer: 0 };
+        var V3_GROUND_LIFT = 0.3; // m: shadows just above the terrain mesh, which is coarser than the tiles
+        function demLoad(d, z, x, y) {
+          var k = d.id + "/" + z + "/" + x + "/" + y;
+          if (DEM.tiles.has(k)) return Promise.resolve(DEM.tiles.get(k));
+          if (DEM.loads[k]) return DEM.loads[k];
+          var pm = DEM.pm[d.url] || (DEM.pm[d.url] = new pmtiles.PMTiles(d.url));
+          return (DEM.loads[k] = pm.getZxy(z, x, y).then(function (r) {
+            if (!r || !r.data) return false;
+            return createImageBitmap(new Blob([r.data], { type: "image/webp" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" }).then(function (bmp) {
+              var cv = document.createElement("canvas");
+              cv.width = bmp.width; cv.height = bmp.height;
+              var cx = cv.getContext("2d", { willReadFrequently: true });
+              cx.drawImage(bmp, 0, 0);
+              var px = cx.getImageData(0, 0, bmp.width, bmp.height).data, out = new Float32Array(bmp.width * bmp.height);
+              for (var i = 0, j = 0; i < out.length; i++, j += 4) out[i] = px[j] * 256 + px[j + 1] + px[j + 2] / 256 - 32768;
+              out.dim = bmp.width;
+              return out;
+            });
+          }).catch(function () { return false; }).then(function (v) {
+            delete DEM.loads[k];
+            DEM.tiles.set(k, v);
+            if (DEM.tiles.size > 40) DEM.tiles.delete(DEM.tiles.keys().next().value);
+            DEM.ver++;
+            clearTimeout(DEM.timer);
+            DEM.timer = setTimeout(function () { if (terrain3d() && styleId === "liberty-verde") syncVerde3d(); }, 250);
+            return v;
+          }));
+        }
+        function demPos(d, lng, lat) {
+          var n = Math.pow(2, d.maxzoom), x = ((lng + 180) / 360) * n, s = Math.sin((lat * Math.PI) / 180);
+          var y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n, tx = Math.floor(x), ty = Math.floor(y);
+          return { z: d.maxzoom, tx: tx, ty: ty, u: x - tx, v: y - ty };
+        }
+        function demSample(t, u, v, centred) {
+          var dim = t.dim, o = centred ? 0.5 : 0, x = u * dim - o, y = v * dim - o, i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
+          var c = function (a) { return a < 0 ? 0 : a > dim - 1 ? dim - 1 : a; }, i0 = c(i), i1 = c(i + 1), j0 = c(j) * dim, j1 = c(j + 1) * dim;
+          return (t[j0 + i0] * (1 - fx) + t[j0 + i1] * fx) * (1 - fy) + (t[j1 + i0] * (1 - fx) + t[j1 + i1] * fx) * fy;
+        }
+        /** Height (m) under a point as MapLibre draws the terrain; null while its tile loads. */
+        function demZ(d, lng, lat) {
+          var p = demPos(d, lng, lat), t = DEM.tiles.get(d.id + "/" + p.z + "/" + p.tx + "/" + p.ty);
+          if (t === undefined) { demLoad(d, p.z, p.tx, p.ty); return null; }
+          return t ? demSample(t, p.u, p.v, false) : 0;
+        }
+        /** Height (m) of a point, read from the archive's finest tiles (bilinear between cell centres); null outside it. */
+        function demQuery(d, lng, lat) {
+          if (d.bounds && (lng < d.bounds[0] || lng > d.bounds[2] || lat < d.bounds[1] || lat > d.bounds[3])) return Promise.resolve(null);
+          var p = demPos(d, lng, lat);
+          return demLoad(d, p.z, p.tx, p.ty).then(function (t) { return t ? demSample(t, p.u, p.v, true) : null; });
+        }
+        // 3D layers on the terrain: per tile, recomputed as more terrain tiles arrive (DEM.ver in the view key).
+        var groundCache = new Map();
+        function grounded(key, make) {
+          var d = terrain3d(), k = key + "@" + (d && d.id) + ":" + DEM.ver;
+          if (!d) return make(null);
+          if (groundCache.has(k)) return groundCache.get(k);
+          var v = make(function (lng, lat) { return demZ(d, lng, lat); });
+          groundCache.set(k, v);
+          if (groundCache.size > 400) groundCache.delete(groundCache.keys().next().value);
+          return v;
+        }
+        function treesOnGround(key, trees) {
+          if (!V3.view || !V3.view.dem) return trees;
+          return grounded(key, function (zf) {
+            var out = [];
+            trees.forEach(function (t) { var z = zf(t.p[0], t.p[1]); if (z != null) out.push(Object.assign({}, t, { p: [t.p[0], t.p[1], z] })); });
+            out.zf = zf;
+            return out;
+          });
+        }
+        /** A building on a slope: walls from its lowest corner, roof as high above its highest corner as it was above the ground. */
+        function bldGround(d, zf) {
+          var base = d.rings.map(function (ring) {
+            var lo = Infinity, hi = -Infinity;
+            ring.forEach(function (q) { var z = zf(q[0], q[1]); if (z != null) { if (z < lo) lo = z; if (z > hi) hi = z; } });
+            return lo === Infinity ? null : [lo, hi - lo];
+          });
+          var up = function (q, dz) { return [q[0], q[1], (q[2] || 0) + dz]; };
+          var lay = function (x) { // shadows: every point on the ground under it
+            if (typeof x[0] === "number") { var z = zf(x[0], x[1]); return [x[0], x[1], (z == null ? 0 : z) + V3_GROUND_LIFT]; }
+            return x.map(lay);
+          };
+          var has = function (o) { return base[o.bi]; };
+          return {
+            solids: d.solids.filter(has).map(function (o) { var b = base[o.bi]; return { polygon: o.polygon.map(function (r) { return r.map(function (q) { return [q[0], q[1], b[0]]; }); }), h: o.h + b[1] }; }),
+            tops: d.tops.filter(has).map(function (o) { var b = base[o.bi]; return { polygon: o.polygon.map(function (r) { return r.map(function (q) { return up(q, b[0] + b[1]); }); }) }; }),
+            paths: d.paths.filter(has).map(function (o) { var b = base[o.bi]; return { path: o.path.map(function (q) { return up(q, b[0] + b[1]); }) }; }),
+            corners: d.corners.filter(has).map(function (o) { var b = base[o.bi]; return { path: [up(o.path[0], b[0]), up(o.path[1], b[0] + b[1])] }; }),
+            shadows: d.shadows.map(lay),
+          };
+        }
         // Per-tile results by source and tile index: the shadow layers and the solid layers read the same tiles
         // (parsed twice by deck), the geometry is built once.
         var tileCache = new Map();
@@ -956,12 +1053,14 @@
         function bldTileMake(content, tile) {
           var g = tileGeo(tile), mU = g.mU, ll = g.ll;
           var sx = (V3_SUN[0] / -V3_SUN[2]) / mU, sy = -(V3_SUN[1] / -V3_SUN[2]) / mU; // ground shift per metre of height, tile units
-          var out = { solids: [], tops: [], paths: [], corners: [], shadows: [] };
+          var out = { solids: [], tops: [], paths: [], corners: [], shadows: [], rings: [] };
           (Array.isArray(content) ? content : []).forEach(function (f) {
             var pr = f.properties || {}, h = Math.max(3, +pr.render_height || 5), b = Math.max(0, +pr.render_min_height || 0);
             polysOf(f.geometry).forEach(function (rings) {
-              out.solids.push({ polygon: rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1]).slice(0, 2); }); }), h: h });
-              out.tops.push(rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1], h + 0.03); }); }));
+              var bi = out.rings.length; // building index: on a 3D terrain each building gets its own ground height
+              out.rings.push(rings[0].map(function (q) { return ll(q[0], q[1]); }));
+              out.solids.push({ polygon: rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1]).slice(0, 2); }); }), h: h, bi: bi });
+              out.tops.push({ polygon: rings.map(function (r) { return r.map(function (q) { return ll(q[0], q[1], h + 0.03); }); }), bi: bi });
               var dx = sx * h, dy = sy * h;
               // the roof outline moved along the sun (courtyards stay open), plus the strips swept by the walls below
               out.shadows.push(rings.map(function (r) { return r.map(function (q) { return ll(q[0] + dx, q[1] + dy, 0.05); }); }));
@@ -980,7 +1079,7 @@
                   var nx = (e1y + e2y) * sgn, ny = -(e1x + e2x) * sgn, nl = Math.hypot(nx, ny) || 1, o = V3_EDGE.out / mU;
                   var x = p[0] + (nx / nl) * o, y = p[1] + (ny / nl) * o;
                   pts.push(ll(x, y, h + V3_EDGE.lift));
-                  if (inTile(p[0], p[1]) && 1 - (e1x * e2x + e1y * e2y) > V3_EDGE.minTurn) out.corners.push([ll(x, y, b), ll(x, y, h + V3_EDGE.lift)]);
+                  if (inTile(p[0], p[1]) && 1 - (e1x * e2x + e1y * e2y) > V3_EDGE.minTurn) out.corners.push({ path: [ll(x, y, b), ll(x, y, h + V3_EDGE.lift)], bi: bi });
                   // edge i -> i+1: drawn by the tile holding its midpoint, never along a tile cut
                   keep.push(inTile((p[0] + c[0]) / 2, (p[1] + c[1]) / 2) && !onBorder(p, c));
                   // shadow side of the wall: the strip it sweeps on the ground (walls facing away from the sun,
@@ -990,14 +1089,14 @@
                 }
                 // runs of kept edges become open paths (a fully kept ring is one closed path)
                 var first = keep.indexOf(false);
-                if (first < 0) { out.paths.push(pts.concat([pts[0]])); return; }
+                if (first < 0) { out.paths.push({ path: pts.concat([pts[0]]), bi: bi }); return; }
                 var run = null;
                 for (var j = 1; j <= m; j++) {
                   var e = (first + j) % m;
                   if (keep[e]) { if (!run) run = [pts[e]]; run.push(pts[(e + 1) % m]); }
-                  else if (run) { out.paths.push(run); run = null; }
+                  else if (run) { out.paths.push({ path: run, bi: bi }); run = null; }
                 }
-                if (run) out.paths.push(run);
+                if (run) out.paths.push({ path: run, bi: bi });
               });
             });
           });
@@ -1035,20 +1134,22 @@
           var w = V3.view;
           if (!props.data || !w) return null;
           var d = bldTile(props.data, props.tile), col = V3_EDGE.color.concat([Math.round(235 * w.bOp)]);
-          var line = { getPath: function (p) { return p; }, getColor: col, getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false, billboard: true }; // billboard: vertical corner lines get a width too
+          if (w.dem) d = grounded(tileKey("bld", props.tile), function (zf) { return bldGround(d, zf); });
+          var line = { getPath: function (p) { return p.path; }, getColor: col, getWidth: V3_EDGE.width, widthUnits: "pixels", jointRounded: false, capRounded: false, billboard: true }; // billboard: vertical corner lines get a width too
           if (props.shadowOnly) return shadowLayer(props.id + "-shadow", d.shadows, w.bOp);
           return [
             new deck.SolidPolygonLayer({ id: props.id + "-solid", data: d.solids, extruded: true, getPolygon: function (b) { return b.polygon; },
               getElevation: function (b) { return b.h; }, getFillColor: w.wCol, material: V3_BLD_MATERIAL, opacity: w.bOp }),
             // Roofs as their own flat, unlit surface: the exact cream of the reference (lit tops came out greyer
             // than the walls), a few cm above the extruded top.
-            new deck.SolidPolygonLayer({ id: props.id + "-top", data: d.tops, getPolygon: function (p) { return p; }, getFillColor: w.bCol, material: false, opacity: w.bOp }),
+            new deck.SolidPolygonLayer({ id: props.id + "-top", data: d.tops, getPolygon: function (p) { return p.polygon; }, getFillColor: w.bCol, material: false, opacity: w.bOp }),
             new deck.PathLayer(Object.assign({ id: props.id + "-roof", data: d.paths }, line)),
             new deck.PathLayer(Object.assign({ id: props.id + "-corner", data: d.corners }, line)),
           ];
         }
         /** Ground shadow of each tree: its crown (a ball) projected along the sun, an ellipse. */
         function treeShadows(trees) {
+          var zf = trees.zf; // on a 3D terrain: every point of the shadow on the ground under it
           var sx = V3_SUN[0] / -V3_SUN[2], sy = V3_SUN[1] / -V3_SUN[2], L = Math.hypot(sx, sy), ux = sx / L, uy = sy / L;
           var stretch = Math.sqrt(1 + L * L);
           return trees.map(function (t) {
@@ -1057,7 +1158,8 @@
             for (var i = 0; i < 10; i++) {
               var a = (i / 10) * Math.PI * 2, px = Math.cos(a) * r * stretch, py = Math.sin(a) * r;
               var ex = cx + px * ux - py * uy, ey = cy + px * uy + py * ux;
-              pts.push([t.p[0] + ex * kx, t.p[1] + ey * ky, 0.05]);
+              var x = t.p[0] + ex * kx, y = t.p[1] + ey * ky, gz = zf ? zf(x, y) : null;
+              pts.push([x, y, zf ? (gz == null ? t.p[2] : gz) + V3_GROUND_LIFT : 0.05]);
             }
             return pts;
           });
@@ -1072,11 +1174,11 @@
           if (!d || !w) return null;
           var near = Math.hypot((d.center[0] - w.lng) * 111320 * Math.cos(w.lat * Math.PI / 180), (d.center[1] - w.lat) * 111320) < V3_TREE_RADIUS;
           var trees = d.trees.length && near && w.tVis && w.tOp > 0;
-          return trees ? treesOrShadows(props, props.id + "-trees", d.trees, w.tOp) : null;
+          return trees ? treesOrShadows(props, props.id + "-trees", treesOnGround(tileKey("lc", props.tile), d.trees), w.tOp) : null;
         }
         function renderOsmTile(props) {
           var d = osmTrees(props.data, props.tile, props.datasetId), w = V3.view;
-          return d && d.length ? treesOrShadows(props, props.id + "-t", d, w.tOp * w.ovOp[props.datasetId]) : null;
+          return d && d.length ? treesOrShadows(props, props.id + "-t", treesOnGround(tileKey(props.datasetId, props.tile), d), w.tOp * w.ovOp[props.datasetId]) : null;
         }
         function initVerde3d() {
           V3.mesh = treeMesh();
@@ -1110,8 +1212,8 @@
           // projection from zoom 13 (where the globe is already flat to the eye) and back below 12.5.
           var wantFlat = styleId === "liberty-verde" && globe && (V3.flat ? map.getZoom() >= 12.5 : map.getZoom() >= 13);
           if (wantFlat !== V3.flat) { V3.flat = wantFlat; map.setProjection({ type: globe && !wantFlat ? "globe" : "mercator" }); }
-          // With a 3D terrain on, deck's trees and shadows (drawn on a flat ground) step aside.
-          var on = styleId === "liberty-verde" && (!globe || V3.flat) && !terrain3d();
+          // With a 3D terrain on, buildings, trees and shadows stand on it (heights from the terrain's own tiles, groundZ).
+          var on = styleId === "liberty-verde" && (!globe || V3.flat);
           if (styleId === "liberty-verde") {
             // Far views: plain olive woods and lawns, no tree texture (a repeated pattern reads as noise from afar).
             // From V3_MINZOOM the 3D trees; the 2D patterns only if deck.gl is not available.
@@ -1132,7 +1234,8 @@
           overlays.forEach(function (d) { var st = ov(d.id); ovOp[d.id] = st.visible ? Number(st.opacity) : 0; });
           V3.view = { bVis: bc ? bc.visible : base.visible, bOp: Number(bc ? bc.opacity : base.opacity), bCol: rgbOf(bc && bc.color) || rgbOf(VERDE.roof),
             wCol: (rgbOf(bc && bc.color) || rgbOf(VERDE.ivory)).map(function (v, i) { return bc && bc.color ? Math.round(v * 0.95) : v; }),
-            tVis: lc ? lc.visible : base.visible, tOp: Number(lc ? lc.opacity : base.opacity), lng: c.lng, lat: c.lat, ovOp: ovOp, m: !!V3.models };
+            tVis: lc ? lc.visible : base.visible, tOp: Number(lc ? lc.opacity : base.opacity), lng: c.lng, lat: c.lat, ovOp: ovOp, m: !!V3.models,
+            dem: terrain3d() ? terrain3d().id : null, dv: terrain3d() ? DEM.ver : 0 };
           var key = JSON.stringify(V3.view);
           // Shadows and 3D trees from zoom 15, within a box around the centre (bounded work; far away the haze).
           var z = map.getZoom(), show = z >= V3_MINZOOM;
@@ -1159,7 +1262,7 @@
           ];
           layers.push(new deck.MVTLayer({ id: "verde3d-osm", data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(TREES_URL), minZoom: 14, maxZoom: 14, extent: extent,
             binary: false, pickable: false, visible: show && w.tVis && w.tOp > 0, beforeId: sym, maxRequests: 6,
-            renderSubLayers: function (props) { var d = osmTrees(props.data, props.tile, "osm"); return d && d.length ? treesOrShadows(props, props.id + "-t", d, V3.view.tOp) : null; },
+            renderSubLayers: function (props) { var d = osmTrees(props.data, props.tile, "osm"); return d && d.length ? treesOrShadows(props, props.id + "-t", treesOnGround(tileKey("osm", props.tile), d), V3.view.tOp) : null; },
             updateTriggers: { renderSubLayers: key } }));
           overlays.filter(isTreeDataset).forEach(function (d) {
             layers.push(new deck.MVTLayer({ id: "verde3d-osm-" + d.id, datasetId: d.id, data: "pmtiles://{z}/{x}/{y}", fetch: pmFetcher(d.url), minZoom: 14, maxZoom: 14, extent: extent,
@@ -1423,7 +1526,8 @@
                 // Encoding and tile size are in the archive's metadata (scripts/tiles/terrain.py: Terrarium, 512 px).
                 return new pmtiles.PMTiles(url).getMetadata().then(function (meta) {
                   return { id: d.id, name: d.name, url: url, bounds: d.bounds, attribution: d.attribution, version: d.version,
-                    encoding: meta && meta.encoding === "mapbox" ? "mapbox" : "terrarium", tileSize: Number(meta && meta.tileSize) || 512 };
+                    encoding: meta && meta.encoding === "mapbox" ? "mapbox" : "terrarium", tileSize: Number(meta && meta.tileSize) || 512,
+                    maxzoom: Number(meta && meta.maxzoom) || 12 };
                 }).catch(function () { return null; });
               }))]);
             })
@@ -2251,6 +2355,27 @@
           class: "Classe", subclass: "Sottoclasse", admin_level: "Livello amm.", brunnel: "Ponte/galleria", ref: "Sigla", network: "Rete",
           render_height: "Altezza (m)", ele: "Quota (m)", rank: "Rango", housenumber: "Civico", intermittent: "Intermittente", maritime: "Marittimo", disputed: "Conteso",
         };
+        /** Heights of the clicked point from every elevation model of the catalog that covers it. */
+        function heightBox(ll, dems) {
+          var fmt = function (v, dec) { return v.toLocaleString("it-IT", { minimumFractionDigits: dec, maximumFractionDigits: dec }); };
+          var rows = el("table"), vals = {};
+          var box = el("div", { class: "feat" }, [el("span", { class: "grp", text: "Quota" }),
+            el("h4", { text: "lat " + fmt(ll.lat, 6) + " · lon " + fmt(ll.lng, 6) }), rows]);
+          dems.forEach(function (d) {
+            var cell = el("td", { text: "…" });
+            rows.appendChild(el("tr", {}, [el("td", { text: d.name.replace(/\s*\(.*\)$/, "") }), cell]));
+            demQuery(d, ll.lng, ll.lat).then(function (v) {
+              cell.textContent = v == null ? "fuori area" : fmt(v, 2) + " m s.l.m.";
+              vals[d.id] = v;
+              var t = vals["dtm-italia-terrarium"], s = vals["dsm-italia-terrarium"];
+              if (t != null && s != null && !rows.querySelector(".dsm-dtm")) {
+                rows.appendChild(el("tr", { class: "dsm-dtm" }, [el("td", { text: "DSM − DTM" }), el("td", { text: fmt(s - t, 1) + " m (indicativo: risoluzioni diverse)" })]));
+              }
+            }, function () { cell.textContent = "non disponibile"; });
+          });
+          box.appendChild(el("p", { class: "hint", style: "margin:6px 0 0", text: "Interpolata dai tasselli del modello (DTM: griglia di circa 7 m, precisione di codifica 4 mm)." }));
+          return box;
+        }
         function identify(e) {
           var feats = map.queryRenderedFeatures(e.point).filter(function (f) { return f.layer && f.sourceLayer; });
           var seen = {};
@@ -2262,6 +2387,8 @@
             list.push(f);
           });
           var box = el("div");
+          var dems = terrains.filter(function (d) { return !d.bounds || (e.lngLat.lng >= d.bounds[0] && e.lngLat.lng <= d.bounds[2] && e.lngLat.lat >= d.bounds[1] && e.lngLat.lat <= d.bounds[3]); });
+          if (dems.length) box.appendChild(heightBox(e.lngLat, dems));
           if (!list.length) box.appendChild(el("p", { style: "margin:0", text: "Nessun oggetto qui." }));
           list.forEach(function (f) {
             var p = f.properties || {};

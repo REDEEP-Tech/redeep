@@ -150,6 +150,18 @@
       .ai-msg.error { align-self: stretch; background: #fef2f2; color: var(--danger); font-size: 12.5px; }
       .ai-msg.pending::after { content: "▍"; animation: ai-blink 1s steps(2) infinite; }
       @keyframes ai-blink { 50% { opacity: 0; } }
+      .ai-msg.action { align-self: flex-start; background: transparent; color: var(--muted); font-size: 12px; padding: 0 4px; }
+      .ai-msg.action.failed { color: var(--danger); }
+      .ai-bar { display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+      .ai-bar select { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font: inherit; color: inherit; background: #fff; color: #111; }
+      .ai-info { display: block; font-size: 12.5px; line-height: 1.45; }
+      .ai-info details { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; }
+      .ai-info summary { cursor: pointer; font-weight: 600; }
+      .ai-info ul { margin: 6px 0 2px; padding-left: 18px; }
+      .ai-info li { margin-bottom: 5px; }
+      .ai-info code { font-size: 11.5px; background: var(--hover); padding: 0 3px; border-radius: 3px; }
+      .ai-info pre { white-space: pre-wrap; word-break: break-word; font-size: 11px; max-height: 340px; overflow: auto; background: var(--hover); padding: 8px; border-radius: 6px; margin: 6px 0 2px; }
+      .ai-info p { margin: 6px 0; }
       .ai-suggest { display: flex; flex-direction: column; gap: 6px; }
       .ai-suggest button { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 7px 10px; cursor: pointer; font-size: 12.5px; }
       .ai-suggest button:hover { background: var(--hover); }
@@ -333,16 +345,22 @@
         <div class="panel-resize" data-resize="--ai-w" title="Trascina per allargare"></div>
         <div class="panel-head">
           <h2>Assistente AI</h2>
+          <button type="button" class="icon-btn" id="ai-info-btn" aria-pressed="false" title="Cosa vede e cosa può fare l'assistente" aria-label="Informazioni sull'assistente"><svg width="17" height="17"><use href="#i-info"/></svg></button>
           <button type="button" class="icon-btn" id="ai-clear" title="Nuova conversazione" aria-label="Nuova conversazione"><svg width="17" height="17"><use href="#i-trash"/></svg></button>
           <button type="button" class="icon-btn" data-close-ai title="Chiudi pannello" aria-label="Chiudi pannello"><svg width="17" height="17" style="transform: scaleX(-1)"><use href="#i-collapse"/></svg></button>
         </div>
+        <div class="ai-bar">
+          <label for="ai-model">Modello</label>
+          <select id="ai-model" disabled><option>…</option></select>
+        </div>
         <div class="ai-body" id="ai-log" aria-live="polite"></div>
+        <div class="ai-body ai-info" id="ai-info" hidden></div>
         <div class="panel-foot">
           <form class="ai-form" id="ai-form" autocomplete="off">
             <textarea id="ai-input" rows="1" placeholder="Chiedi qualcosa sulla mappa o sui dati…" aria-label="Messaggio per l'assistente"></textarea>
             <button type="submit" id="ai-send" title="Invia" aria-label="Invia"><svg width="16" height="16" aria-hidden="true"><use href="#i-send"/></svg></button>
           </form>
-          <p class="field-msg">L'assistente vede la vista e i layer della mappa, non le immagini. Verifica i dati importanti sulle fonti.</p>
+          <p class="field-msg">L'assistente vede la vista e i layer, può muovere la mappa e accendere i dati; non vede le immagini. Verifica i dati importanti sulle fonti.</p>
         </div>
       </aside>
       <nav class="rail right" aria-label="Pannelli a destra">
@@ -1501,16 +1519,20 @@
         });
 
         // ------------------------------------------------------------------ AI assistant (right panel)
-        // The page keeps the conversation (localStorage) and sends it with what the map shows to /api/chat
-        // (api/server.mjs), which answers as Server-Sent Events: {type: "text"|"error"|"done"}.
-        var AI_URL = "/api/chat";
+        // The page keeps the conversation (localStorage, Messages API format) and sends it to /api/chat (api/server.mjs)
+        // with the chosen model and the catalog; each question carries the map state at that moment.
+        // The server answers as Server-Sent Events: {type: "text"|"tool"|"message"|"error"|"done"}. When the model asks
+        // for tools ("message" with stop_reason tool_use), the page runs them on the map and sends the results back.
+        var AI_URL = "/api/chat", AI_INFO_URL = "/api/info";
         var AI_OFF = "L'assistente AI non è ancora attivo su questo ambiente.";
+        var AI_MAX_ROUNDS = 10;
         var aiPanel = $("ai"), aiLog = $("ai-log"), aiInput = $("ai-input"), aiSend = $("ai-send");
-        var aiMsgs = (load("rd.ai", []) || []).filter(function (m) { return m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string"; });
-        var aiBusy = false, aiCtrl = null;
+        var aiInfoEl = $("ai-info"), aiModelEl = $("ai-model"), aiInfoBtn = $("ai-info-btn");
+        var aiMsgs = (load("rd.ai2", []) || []).filter(function (m) { return m && (m.role === "user" || m.role === "assistant") && m.content; });
+        var aiBusy = false, aiCtrl = null, aiInfo = null, aiModel = load("rd.aimodel", null);
         var AI_SUGGEST = [
+          "Portami su Torino e accendi gli edifici",
           "Cosa sto guardando in questa zona?",
-          "Che differenza c'è tra le fonti di edifici del catalogo?",
           "Quali dati posso accendere per il rischio alluvioni e frane?",
         ];
         function openAi(on) {
@@ -1519,14 +1541,64 @@
           save("rd.aiopen", on);
           if (on && window.innerWidth <= 720) openPanel("");
           if (map) setTimeout(function () { map.resize(); }, 0);
-          if (on) { renderAi(); aiInput.focus(); }
+          if (on) { renderAi(); loadAiInfo(); aiInput.focus(); }
         }
         $("rail-ai").addEventListener("click", function () { openAi(aiPanel.hidden); });
         document.querySelector("[data-close-ai]").addEventListener("click", function () { openAi(false); });
         $("ai-clear").addEventListener("click", function () {
           if (aiCtrl) aiCtrl.abort();
-          aiMsgs = []; save("rd.ai", aiMsgs); renderAi(); aiInput.focus();
+          aiMsgs = []; save("rd.ai2", aiMsgs); showAiInfo(false); renderAi(); aiInput.focus();
         });
+
+        // Models, system prompt and tools come from the server (/api/info): the panel shows what the assistant really gets.
+        function loadAiInfo() {
+          if (aiInfo) return Promise.resolve(aiInfo);
+          return fetch(AI_INFO_URL).then(function (r) { if (!r.ok) throw new Error(AI_OFF); return r.json(); })
+            .then(function (j) {
+              aiInfo = j;
+              aiModelEl.textContent = "";
+              j.models.forEach(function (m) { aiModelEl.appendChild(el("option", { value: m.id, text: m.label, title: m.note })); });
+              if (!j.models.some(function (m) { return m.id === aiModel; })) aiModel = j.default;
+              aiModelEl.value = aiModel;
+              aiModelEl.disabled = false;
+              return j;
+            })
+            .catch(function () { aiModelEl.disabled = true; return null; });
+        }
+        aiModelEl.addEventListener("change", function () {
+          aiModel = aiModelEl.value; save("rd.aimodel", aiModel);
+          if (!aiInfoEl.hidden) renderAiInfo();
+        });
+        function showAiInfo(on) {
+          aiInfoEl.hidden = !on; aiLog.hidden = on;
+          aiInfoBtn.setAttribute("aria-pressed", String(on));
+          if (on) renderAiInfo();
+        }
+        aiInfoBtn.addEventListener("click", function () { showAiInfo(aiInfoEl.hidden); });
+        function infoSection(title, body, open) {
+          var d = el("details", open ? { open: "" } : {}, [el("summary", { text: title })]);
+          (Array.isArray(body) ? body : [body]).forEach(function (b) { d.appendChild(b); });
+          return d;
+        }
+        function renderAiInfo() {
+          aiInfoEl.textContent = "";
+          aiInfoEl.appendChild(el("p", { class: "hint", text: "Cosa riceve l'assistente e cosa può fare. Si aggiorna a ogni apertura." }));
+          loadAiInfo().then(function (j) {
+            if (!j) { aiInfoEl.appendChild(el("p", { class: "hint", text: AI_OFF })); return; }
+            var m = j.models.filter(function (x) { return x.id === aiModel; })[0] || {};
+            aiInfoEl.appendChild(infoSection("Modello", [el("p", {}, [el("b", { text: m.label || aiModel }), " — " + (m.note || "")]),
+              el("p", { class: "hint", text: "Gli altri modelli sono nel menu in alto. Cambiare modello a metà conversazione funziona, ma il nuovo modello non riceve il ragionamento interno del precedente." })], true));
+            aiInfoEl.appendChild(infoSection("Cosa può fare sulla mappa (" + j.tools.length + " strumenti)", el("ul", {}, j.tools.map(function (t) {
+              return el("li", {}, [el("code", { text: t.name }), " — " + t.description]);
+            })), true));
+            aiInfoEl.appendChild(infoSection("Istruzioni di sistema (prompt)", el("pre", { text: j.system })));
+            aiInfoEl.appendChild(infoSection("Stato della mappa inviato con la prossima domanda", el("pre", { text: JSON.stringify(mapState(), null, 2) })));
+            var cat = catalogText();
+            aiInfoEl.appendChild(infoSection("Catalogo inviato (" + (cat ? cat.split("\n").length : 0) + " dati)", el("pre", { text: cat || "(catalogo non ancora caricato)" })));
+            aiInfoEl.appendChild(el("p", { class: "hint", text: "Per cercare i luoghi per nome lo strumento vai_a usa OpenStreetMap Nominatim: il nome cercato parte dal tuo browser verso quel servizio." }));
+          });
+        }
+
         function mdLite(text) { // escaped text; **bold** and "- " bullets only
           return String(text).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; })
             .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/^\s*[-*] /gm, "• ").replace(/^#{1,4} (.*)$/gm, "<b>$1</b>");
@@ -1538,58 +1610,208 @@
           aiLog.scrollTop = aiLog.scrollHeight;
           return b;
         }
+        function aiAction(text, failed) { return aiBubble("action", (failed ? "✕ " : "✓ ") + text, failed ? "failed" : ""); }
+        /** The question the user typed (last text block; the first one is the map state), or null for tool results. */
+        function userQuestion(m) {
+          if (typeof m.content === "string") return m.content;
+          if (m.content.some(function (b) { return b.type === "tool_result"; })) return null;
+          var t = m.content.filter(function (b) { return b.type === "text"; });
+          return t.length ? t[t.length - 1].text : null;
+        }
         function renderAi() {
           aiLog.textContent = "";
           if (!aiMsgs.length) {
-            aiLog.appendChild(el("p", { class: "hint", text: "Chiedi informazioni sulla zona che stai guardando, sui dati del catalogo o su come usare la mappa." }));
+            aiLog.appendChild(el("p", { class: "hint", text: "Chiedi informazioni sulla zona o sui dati, oppure chiedi di muovere la mappa e accendere i layer." }));
             var box = el("div", { class: "ai-suggest" });
             AI_SUGGEST.forEach(function (t) { box.appendChild(el("button", { type: "button", text: t, onclick: function () { aiAsk(t); } })); });
             aiLog.appendChild(box);
           }
-          aiMsgs.forEach(function (m) { aiBubble(m.role, m.content); });
+          var labels = {};
+          aiMsgs.forEach(function (m) {
+            if (m.role === "user") {
+              var q = userQuestion(m);
+              if (q !== null) aiBubble("user", q);
+              else m.content.forEach(function (b) { if (b.type === "tool_result" && labels[b.tool_use_id]) aiAction(labels[b.tool_use_id], b.is_error); });
+              return;
+            }
+            var content = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content;
+            var text = content.filter(function (b) { return b.type === "text"; }).map(function (b) { return b.text; }).join("").trim();
+            if (text) aiBubble("assistant", text);
+            content.forEach(function (b) { if (b.type === "tool_use") labels[b.id] = toolLabel(b.name, b.input || {}); });
+          });
         }
         function plain(html) { return String(html || "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim(); }
-        /** What the map shows now, for the assistant (sent as JSON with every message). */
-        function mapContext() {
-          var c = { ambiente: ENV, sfondo: (styleDef(styleId) || {}).label, vista_globo: globe };
+        /** The catalog for the assistant: one line per dataset (stable through a conversation). */
+        function catalogText() {
+          return overlays.map(function (d) { return [d, "dato tematico"]; }).concat(terrains.map(function (d) { return [d, "modello di elevazione"]; }))
+            .map(function (x) {
+              var d = x[0], pn = prettyName(d);
+              var row = [d.id, pn.title === d.name ? d.name : pn.title + " (" + d.name + ")", x[1], providerOf(d) + (d.attribution ? ": " + plain(d.attribution) : ""),
+                d.license ? plain(d.license) : "n.d.", d.bounds ? d.bounds.map(function (n) { return +Number(n).toFixed(2); }).join(",") : "n.d."].join(" | ");
+              return row.length > 320 ? row.slice(0, 317) + "…" : row;
+            }).join("\n");
+        }
+        /** What the map shows now (sent with every question). */
+        function mapState() {
+          var c = { ambiente: ENV, sfondo: styleId + " (" + ((styleDef(styleId) || {}).label || "") + ")", vista_globo: globe };
           if (map) {
             var ce = map.getCenter(), b = map.getBounds();
-            c.vista = { centro_lat_lon: [+ce.lat.toFixed(5), +ce.lng.toFixed(5)], zoom: +map.getZoom().toFixed(2), inclinazione_gradi: Math.round(map.getPitch()),
-              area_ovest_sud_est_nord: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(function (n) { return +n.toFixed(4); }) };
+            c.vista = { centro_lat_lon: [+ce.lat.toFixed(5), +ce.lng.toFixed(5)], zoom: +map.getZoom().toFixed(2), inclinazione: Math.round(map.getPitch()),
+              rotazione: Math.round(map.getBearing()), area_ovest_sud_est_nord: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(function (n) { return +n.toFixed(4); }) };
           }
-          c.layer_tematici_sulla_mappa = overlays.filter(function (d) { return ov(d.id).added; }).map(function (d) {
-            return { nome: d.name, acceso: ov(d.id).visible, opacita: ov(d.id).opacity, zoom_minimo: d.minZoom };
+          c.layer_sul_pannello = overlays.filter(function (d) { return ov(d.id).added; }).map(function (d) {
+            var st = ov(d.id);
+            return { id: d.id, nome: prettyName(d).title, acceso: st.visible, opacita: st.opacity, colore: ovColor(d) };
           });
           c.rilievo = terrains.filter(function (d) { return trState(d.id).added; }).map(function (d) {
-            return { nome: d.name, ombreggiatura: trState(d.id).visible, rilievo_3d: trState(d.id).d3 };
+            var st = trState(d.id);
+            return { id: d.id, nome: d.name, ombreggiatura: st.visible, opacita: st.opacity, rilievo_3d: st.d3 };
           });
           c.componenti_separate_dello_sfondo = comps.map(function (x) { return { nome: (groupDef(x.id) || {}).label, acceso: x.visible }; });
-          c.catalogo_disponibile = overlays.concat(terrains).map(function (d) {
-            var t = d.name + " [" + d.version + "]" + (d.license ? " · licenza: " + plain(d.license) : "") + (d.attribution ? " · " + plain(d.attribution) : "");
-            return t.length > 220 ? t.slice(0, 217) + "…" : t;
-          });
           return c;
         }
-        function aiAutosize() { aiInput.style.height = "auto"; aiInput.style.height = Math.min(160, aiInput.scrollHeight + 2) + "px"; }
-        aiInput.addEventListener("input", aiAutosize);
-        aiInput.addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); aiAsk(aiInput.value); } });
-        $("ai-form").addEventListener("submit", function (e) { e.preventDefault(); aiAsk(aiInput.value); });
-        function aiAsk(text) {
-          text = String(text || "").trim();
-          if (!text || aiBusy) return;
-          if (!aiMsgs.length) aiLog.textContent = "";
-          aiMsgs.push({ role: "user", content: text });
-          aiBubble("user", text);
-          aiInput.value = ""; aiAutosize();
-          var out = aiBubble("assistant", "", "pending"), got = "";
-          aiBusy = true; aiSend.disabled = true; aiCtrl = new AbortController();
-          fetch(AI_URL, { method: "POST", headers: { "content-type": "application/json" }, signal: aiCtrl.signal,
-            body: JSON.stringify({ messages: aiMsgs.slice(-20), context: mapContext() }) })
+
+        // ---- tools: what the assistant can do on the map (definitions in api/server.mjs)
+        function findData(id) {
+          var d = overlays.filter(function (o) { return o.id === id; })[0];
+          if (d) return { kind: "ov", d: d };
+          d = terrains.filter(function (o) { return o.id === id; })[0];
+          return d ? { kind: "tr", d: d } : null;
+        }
+        function dataName(id) { var f = findData(id); return f ? (f.kind === "ov" ? prettyName(f.d).title : f.d.name) : id; }
+        function toolLabel(name, a) {
+          if (name === "vai_a") return "Vista su " + (a.luogo || (a.lat != null ? a.lat + ", " + a.lon : "nuova inclinazione")) + (a.zoom != null ? " (zoom " + a.zoom + ")" : "");
+          if (name === "aggiungi_layer") return "Aggiunto «" + dataName(a.id) + "»";
+          if (name === "togli_layer") return "Tolto «" + dataName(a.id) + "»";
+          if (name === "inquadra_layer") return "Inquadrato «" + dataName(a.id) + "»";
+          if (name === "cambia_sfondo") return "Sfondo: " + ((styleDef(a.stile) || {}).label || a.stile);
+          if (name === "imposta_layer") {
+            var parts = [];
+            if (a.acceso != null) parts.push(a.acceso ? "acceso" : "spento");
+            if (a.opacita != null) parts.push("opacità " + a.opacita);
+            if (a.colore) parts.push("colore " + a.colore);
+            if (a.rilievo_3d != null) parts.push(a.rilievo_3d ? "3D attivo" : "3D spento");
+            return "«" + dataName(a.id) + "»: " + (parts.join(", ") || "nessuna modifica");
+          }
+          return name;
+        }
+        function inView(d) {
+          if (!map || !d.bounds) return true;
+          var b = map.getBounds();
+          return !(d.bounds[2] < b.getWest() || d.bounds[0] > b.getEast() || d.bounds[3] < b.getSouth() || d.bounds[1] > b.getNorth());
+        }
+        function num(v, lo, hi) { return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }
+        function camera(a) {
+          var o = {};
+          if (num(a.inclinazione, 0, 85)) o.pitch = a.inclinazione;
+          if (num(a.rotazione, -180, 360)) o.bearing = a.rotazione;
+          return o;
+        }
+        function geocode(q) {
+          // OpenStreetMap Nominatim (usage policy: light use, identified by the page's Referer).
+          return fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=it&q=" + encodeURIComponent(q))
+            .then(function (r) { if (!r.ok) throw new Error("ricerca luoghi non disponibile (" + r.status + ")"); return r.json(); });
+        }
+        var TOOL_RUN = {
+          vai_a: function (a) {
+            if (!map) throw new Error("mappa non pronta");
+            if (typeof a.luogo === "string" && a.luogo.trim()) {
+              return geocode(a.luogo.trim()).then(function (list) {
+                if (!list.length) throw new Error("nessun luogo trovato per «" + a.luogo + "»");
+                var r = list[0], lat = +r.lat, lon = +r.lon, bb = (r.boundingbox || []).map(Number); // [sud, nord, ovest, est]
+                if (num(a.zoom, 0, 20) || bb.length !== 4) map.flyTo(Object.assign({ center: [lon, lat], zoom: num(a.zoom, 0, 20) ? a.zoom : 14 }, camera(a)));
+                else map.fitBounds([[bb[2], bb[0]], [bb[3], bb[1]]], Object.assign({ padding: 40, maxZoom: 17 }, camera(a)));
+                var others = list.slice(1).map(function (x) { return x.display_name + " (" + (+x.lat).toFixed(4) + ", " + (+x.lon).toFixed(4) + ")"; });
+                return "Vista su: " + r.display_name + " (lat " + lat.toFixed(5) + ", lon " + lon.toFixed(5) + ")." + (others.length ? " Altri risultati: " + others.join("; ") : "");
+              });
+            }
+            if (num(a.lat, -90, 90) && num(a.lon, -180, 180)) {
+              map.flyTo(Object.assign({ center: [a.lon, a.lat], zoom: num(a.zoom, 0, 20) ? a.zoom : map.getZoom() }, camera(a)));
+              return "Vista su lat " + a.lat + ", lon " + a.lon + ".";
+            }
+            var cam = camera(a);
+            if (num(a.zoom, 0, 20)) cam.zoom = a.zoom;
+            if (!Object.keys(cam).length) throw new Error("indica un luogo, le coordinate o zoom/inclinazione/rotazione");
+            map.easeTo(cam);
+            return "Vista aggiornata.";
+          },
+          aggiungi_layer: function (a) {
+            var f = findData(a.id);
+            if (!f) throw new Error("id non presente nel catalogo: " + a.id);
+            if (f.kind === "ov") addOverlay(f.d); else addTerrain(f.d);
+            return "Aggiunto e acceso." + (inView(f.d) ? "" : " Attenzione: il dato non copre l'area visibile adesso.");
+          },
+          togli_layer: function (a) {
+            var f = findData(a.id);
+            if (!f) throw new Error("id non presente nel catalogo: " + a.id);
+            if (f.kind === "ov") removeOverlay(f.d); else removeTerrain(f.d);
+            return "Tolto dal pannello Layer.";
+          },
+          imposta_layer: function (a) {
+            var f = findData(a.id);
+            if (!f) throw new Error("id non presente nel catalogo: " + a.id);
+            if (f.kind === "ov") {
+              if (a.rilievo_3d != null) throw new Error("il rilievo 3D vale solo per i modelli di elevazione");
+              var st = ov(f.d.id);
+              if (!st.added) addOverlay(f.d);
+              if (typeof a.acceso === "boolean") st.visible = a.acceso;
+              if (num(a.opacita, 0, 1)) st.opacity = a.opacita;
+              if (typeof a.colore === "string" && /^#[0-9a-f]{6}$/i.test(a.colore)) st.color = a.colore.toLowerCase();
+              persist(); applyOverlays(); renderLayers(); renderTree();
+              return "Fatto.";
+            }
+            if (a.colore) throw new Error("il colore vale solo per i dati tematici");
+            var ts = trState(f.d.id);
+            if (!ts.added) addTerrain(f.d);
+            if (typeof a.acceso === "boolean") ts.visible = a.acceso;
+            if (num(a.opacita, 0, 1)) ts.opacity = a.opacita;
+            persist(); applyTerrains(); renderLayers();
+            if (typeof a.rilievo_3d === "boolean" && a.rilievo_3d !== ts.d3) toggle3d(f.d);
+            return "Fatto.";
+          },
+          inquadra_layer: function (a) {
+            var f = findData(a.id);
+            if (!f) throw new Error("id non presente nel catalogo: " + a.id);
+            if (!f.d.bounds) throw new Error("area coperta non nota");
+            zoomOverlay(f.d);
+            return "Vista sull'area coperta.";
+          },
+          cambia_sfondo: function (a) {
+            if (!styleDef(a.stile)) throw new Error("sfondo sconosciuto: " + a.stile);
+            selectStyle(a.stile);
+            return "Sfondo cambiato.";
+          },
+        };
+        function runTool(b) {
+          var a = b.input || {}, label = toolLabel(b.name, a);
+          return Promise.resolve().then(function () {
+            if (!TOOL_RUN[b.name]) throw new Error("strumento sconosciuto: " + b.name);
+            return TOOL_RUN[b.name](a);
+          }).then(function (msg) {
+            aiAction(label);
+            return { type: "tool_result", tool_use_id: b.id, content: String(msg) };
+          }, function (e) {
+            aiAction(label + " — " + ((e && e.message) || "errore"), true);
+            return { type: "tool_result", tool_use_id: b.id, content: "Errore: " + ((e && e.message) || "non riuscito"), is_error: true };
+          });
+        }
+
+        /** The conversation to send: the last 80 messages at most, cut at a question so tool calls stay paired. */
+        function aiHistory() {
+          if (aiMsgs.length <= 80) return aiMsgs;
+          for (var i = aiMsgs.length - 80; i < aiMsgs.length; i++) if (aiMsgs[i].role === "user" && userQuestion(aiMsgs[i]) !== null) return aiMsgs.slice(i);
+          return aiMsgs.slice(-1);
+        }
+        /** One model turn: streams its text into `out`, resolves with {content, stop_reason}. */
+        function aiRequest(out) {
+          var got = "", message = null, failure = null;
+          return fetch(AI_URL, { method: "POST", headers: { "content-type": "application/json" }, signal: aiCtrl.signal,
+            body: JSON.stringify({ model: aiModel, catalog: catalogText(), messages: aiHistory() }) })
             .then(function (r) {
               var type = r.headers.get("content-type") || "";
               if (!r.ok) return r.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || (r.status === 404 || r.status === 405 ? AI_OFF : "Errore " + r.status + ".")); });
               if (!r.body || type.indexOf("event-stream") < 0) throw new Error(AI_OFF);
-              var reader = r.body.getReader(), dec = new TextDecoder(), buf = "", failure = null;
+              var reader = r.body.getReader(), dec = new TextDecoder(), buf = "";
               function pump() {
                 return reader.read().then(function (x) {
                   if (x.done) return;
@@ -1600,24 +1822,68 @@
                     var ev;
                     try { ev = JSON.parse(part.replace(/^data: /, "")); } catch (e) { return; }
                     if (ev.type === "text") { got += ev.text; out.innerHTML = mdLite(got); aiLog.scrollTop = aiLog.scrollHeight; }
+                    else if (ev.type === "message") message = ev;
                     else if (ev.type === "error") failure = ev.message;
                   });
                   return pump();
                 });
               }
-              return pump().then(function () { if (failure) throw new Error(failure); });
+              return pump();
             })
             .then(function () {
-              if (!got) throw new Error("Nessuna risposta dall'assistente.");
+              if (failure) throw new Error(failure);
+              if (!message || !Array.isArray(message.content)) throw new Error("Nessuna risposta dall'assistente.");
               out.classList.remove("pending");
-              aiMsgs.push({ role: "assistant", content: got });
-              save("rd.ai", aiMsgs.slice(-40));
-            })
+              if (!got.trim()) out.remove();
+              return message;
+            }, function (e) { if (!got.trim()) out.remove(); else out.classList.remove("pending"); throw e; });
+        }
+        function aiAutosize() { aiInput.style.height = "auto"; aiInput.style.height = Math.min(160, aiInput.scrollHeight + 2) + "px"; }
+        aiInput.addEventListener("input", aiAutosize);
+        aiInput.addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); aiAsk(aiInput.value); } });
+        $("ai-form").addEventListener("submit", function (e) { e.preventDefault(); aiAsk(aiInput.value); });
+        function aiAsk(text) {
+          text = String(text || "").trim();
+          if (!text || aiBusy) return;
+          showAiInfo(false);
+          if (!aiMsgs.length) aiLog.textContent = "";
+          var turnStart = aiMsgs.length, rounds = 0;
+          aiMsgs.push({ role: "user", content: [
+            { type: "text", text: "<stato_mappa>\n" + JSON.stringify(mapState()) + "\n</stato_mappa>" },
+            { type: "text", text: text },
+          ] });
+          aiBubble("user", text);
+          aiInput.value = ""; aiAutosize();
+          aiBusy = true; aiSend.disabled = true; aiCtrl = new AbortController();
+          function step() {
+            return loadAiInfo().then(function () { return aiRequest(aiBubble("assistant", "", "pending")); }).then(function (msg) {
+              aiMsgs.push({ role: "assistant", content: msg.content });
+              var uses = msg.content.filter(function (b) { return b.type === "tool_use"; });
+              if (msg.stop_reason !== "tool_use" || !uses.length) return;
+              // Tools run one after the other, in the order the model gave them (e.g. move, then add a layer).
+              var results = [];
+              return uses.reduce(function (p, b) {
+                return p.then(function () {
+                  if (rounds >= AI_MAX_ROUNDS) { results.push({ type: "tool_result", tool_use_id: b.id, content: "Errore: limite di azioni per una domanda raggiunto. Fermati e riassumi.", is_error: true }); return; }
+                  return runTool(b).then(function (r) { results.push(r); });
+                });
+              }, Promise.resolve()).then(function () {
+                rounds++;
+                aiMsgs.push({ role: "user", content: results });
+                if (rounds > AI_MAX_ROUNDS + 1) throw new Error("L'assistente ha fatto troppe azioni di seguito: riprova con una richiesta più semplice.");
+                return new Promise(function (ok) { setTimeout(ok, 400); }).then(step); // let the map start moving
+              });
+            });
+          }
+          step()
+            .then(function () { save("rd.ai2", aiMsgs.slice(-120)); })
             .catch(function (e) {
-              // The question goes back in the box: the conversation stays user/assistant in turn.
-              if (aiMsgs.length && aiMsgs[aiMsgs.length - 1].role === "user") aiMsgs.pop();
-              if (!got) out.remove(); else out.classList.remove("pending");
-              if (e && e.name === "AbortError") return;
+              // The turn is dropped (the map keeps what was done): the conversation stays valid for the next question.
+              aiMsgs = aiMsgs.slice(0, turnStart);
+              save("rd.ai2", aiMsgs);
+              var aborted = e && e.name === "AbortError";
+              renderAi();
+              if (aborted) return;
               aiBubble("error", (e && e.message) || "Errore dell'assistente AI.");
               if (!aiInput.value) { aiInput.value = text; aiAutosize(); }
             })

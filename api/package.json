@@ -2,7 +2,7 @@
   "name": "redeep-ai",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": { "node": "24.x" },
   "scripts": { "start": "node server.mjs" },
   "dependencies": { "@anthropic-ai/sdk": "^1.19.0" }
 }

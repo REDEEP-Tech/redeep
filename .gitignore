@@ -6,3 +6,4 @@ basemap/
 .DS_Store
 Thumbs.db
 tools/blender/trees_preview.png
+api/node_modules/

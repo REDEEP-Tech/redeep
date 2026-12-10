@@ -6,12 +6,38 @@ features:
 ingress:
   rules:
   - component:
+      name: redeep-ai
+      preserve_path_prefix: true
+    match:
+      path:
+        prefix: /api
+  - component:
       name: redeep-platform-apps-web
     match:
       path:
         prefix: /
 name: redeep-web-staging
 region: ams
+# AI assistant of the map (api/server.mjs). ANTHROPIC_API_KEY is an encrypted secret set on the app
+# (control panel or doctl), never written here: the spec keeps only the key name.
+services:
+- name: redeep-ai
+  environment_slug: node-js
+  github:
+    branch: main
+    deploy_on_push: true
+    repo: REDEEP-Tech/redeep
+  source_dir: /api
+  run_command: npm start
+  http_port: 8080
+  instance_count: 1
+  instance_size_slug: apps-s-1vcpu-0.5gb
+  health_check:
+    http_path: /api/health
+  envs:
+  - key: ANTHROPIC_API_KEY
+    scope: RUN_TIME
+    type: SECRET
 static_sites:
 - environment_slug: html
   github:

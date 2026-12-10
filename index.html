@@ -18,7 +18,8 @@
         --accent-soft: #eff6ff;
         --danger: #b91c1c;
         --rail: 44px;
-        --panel-w: 310px;
+        --panel-w: 380px;
+        --ai-w: 380px;
         --status-h: 26px;
         font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
       }
@@ -46,6 +47,7 @@
         width: 34px; border: 0; background: transparent; border-radius: 8px; padding: 8px 0; cursor: pointer;
         display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--muted);
       }
+      .rail.right { border-right: 0; border-left: 1px solid var(--line); }
       .rail button[aria-pressed="true"] { background: var(--hover); color: var(--text); }
       .rail button:hover { color: var(--text); }
       .vlabel { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
@@ -56,6 +58,10 @@
         border-right: 1px solid var(--line); background: var(--panel);
         display: flex; flex-direction: column; z-index: 3; position: relative;
       }
+      .panel.right { flex-basis: var(--ai-w); width: var(--ai-w); border-right: 0; border-left: 1px solid var(--line); }
+      .panel-resize { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; cursor: col-resize; z-index: 5; }
+      .panel.right .panel-resize { right: auto; left: -4px; }
+      .panel-resize:hover, .panel-resize.dragging { background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
       .panel-head { display: flex; align-items: center; gap: 2px; padding: 9px 8px 9px 14px; border-bottom: 1px solid var(--line); }
       .panel-head h2 { margin: 0 6px 0 0; font-size: 15px; font-weight: 600; flex: 1; }
       .panel-body { flex: 1; overflow: auto; padding: 10px; }
@@ -97,6 +103,9 @@
       .tree .items .label { flex: 1; min-width: 0; }
       .tree .items .label b { display: block; font-weight: 500; }
       .tree .items .label small { display: block; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tree .items > li.sub { display: block; padding: 0; min-height: 0; }
+      .tree .items > li.sub:hover { background: none; }
+      .tree .items > li.sub summary { font-weight: 500; }
       .tree .items .empty { color: var(--muted); font-size: 12.5px; padding: 2px 4px 6px; min-height: 0; }
       .tree .items li.off { opacity: 0.5; }
       .chip { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.15); flex: 0 0 auto; }
@@ -111,8 +120,11 @@
       .layer-row .grip { color: #c0c4cc; font-size: 12px; letter-spacing: -2px; user-select: none; }
       .layer-row .name {
         flex: 1; min-width: 0; font-weight: 600; cursor: pointer; border: 0; background: none; text-align: left; padding: 2px 4px;
-        display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+        display: flex; align-items: center; gap: 6px; overflow: hidden;
       }
+      .layer-row .name .txt { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+      .layer-row .name .txt span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      .layer-row .name .txt small { font-weight: 400; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .layer-row .kind { font-size: 10px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; margin-right: 2px; white-space: nowrap; }
       .opacity { display: flex; align-items: center; gap: 8px; margin: 6px 2px 2px; font-size: 11px; color: var(--muted); }
       .opacity input { flex: 1; accent-color: var(--accent); }
@@ -129,6 +141,23 @@
       .menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 10px; border-radius: 6px; cursor: pointer; }
       .menu button:hover { background: var(--hover); }
       .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+
+      /* AI chat */
+      .ai-body { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+      .ai-msg { max-width: 92%; padding: 8px 11px; border-radius: 10px; line-height: 1.45; white-space: pre-wrap; word-wrap: break-word; font-size: 13.5px; }
+      .ai-msg.user { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 3px; }
+      .ai-msg.assistant { align-self: flex-start; background: var(--hover); border-bottom-left-radius: 3px; }
+      .ai-msg.error { align-self: stretch; background: #fef2f2; color: var(--danger); font-size: 12.5px; }
+      .ai-msg.pending::after { content: "▍"; animation: ai-blink 1s steps(2) infinite; }
+      @keyframes ai-blink { 50% { opacity: 0; } }
+      .ai-suggest { display: flex; flex-direction: column; gap: 6px; }
+      .ai-suggest button { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 7px 10px; cursor: pointer; font-size: 12.5px; }
+      .ai-suggest button:hover { background: var(--hover); }
+      .ai-form { display: flex; gap: 6px; align-items: flex-end; }
+      .ai-form textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px; min-height: 38px; max-height: 160px; }
+      .ai-form textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+      .ai-form button { border: 0; background: var(--accent); color: #fff; border-radius: 8px; height: 38px; padding: 0 12px; cursor: pointer; font-weight: 600; }
+      .ai-form button:disabled { opacity: 0.5; cursor: default; }
 
       /* Map */
       .map-wrap { position: relative; flex: 1; min-width: 0; }
@@ -199,6 +228,9 @@
       @media (max-width: 720px) {
         :root { --panel-w: min(310px, calc(100vw - var(--rail) - 16px)); }
         .panel { position: absolute; left: var(--rail); top: 0; bottom: 0; box-shadow: 8px 0 24px rgba(0, 0, 0, 0.15); }
+        :root { --ai-w: min(380px, calc(100vw - var(--rail) - 16px)); }
+        .panel.right { left: auto; right: var(--rail); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.15); }
+        .panel-resize { display: none; }
         .status .wide { display: none; }
         .basemap-grid { grid-template-columns: repeat(2, 1fr); }
       }
@@ -228,6 +260,8 @@
         <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
         <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></g></symbol>
         <symbol id="i-ruler" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17 17 3l4 4L7 21z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/></g></symbol>
+        <symbol id="i-ai" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M18.5 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></g></symbol>
+        <symbol id="i-send" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12 20 4l-6 16-3-7z"/></g></symbol>
         <symbol id="i-camera" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></g></symbol>
       </defs>
     </svg>
@@ -257,6 +291,7 @@
           </div>
           <div class="tree" id="tree"></div>
         </div>
+        <div class="panel-resize" data-resize="--panel-w" title="Trascina per allargare"></div>
       </aside>
 
       <!-- Layer: what is on the map -->
@@ -279,6 +314,7 @@
           </form>
           <p class="field-msg" id="goto-msg" role="status"></p>
         </div>
+        <div class="panel-resize" data-resize="--panel-w" title="Trascina per allargare"></div>
       </aside>
 
       <div class="map-wrap">
@@ -291,6 +327,30 @@
           <button type="button" class="small-btn" id="measure-close">Chiudi</button>
         </div>
       </div>
+
+      <!-- AI: chat with the Redeep assistant (api/server.mjs), which receives what the map shows -->
+      <aside class="panel right" id="ai" aria-label="Assistente AI" hidden>
+        <div class="panel-resize" data-resize="--ai-w" title="Trascina per allargare"></div>
+        <div class="panel-head">
+          <h2>Assistente AI</h2>
+          <button type="button" class="icon-btn" id="ai-clear" title="Nuova conversazione" aria-label="Nuova conversazione"><svg width="17" height="17"><use href="#i-trash"/></svg></button>
+          <button type="button" class="icon-btn" data-close-ai title="Chiudi pannello" aria-label="Chiudi pannello"><svg width="17" height="17" style="transform: scaleX(-1)"><use href="#i-collapse"/></svg></button>
+        </div>
+        <div class="ai-body" id="ai-log" aria-live="polite"></div>
+        <div class="panel-foot">
+          <form class="ai-form" id="ai-form" autocomplete="off">
+            <textarea id="ai-input" rows="1" placeholder="Chiedi qualcosa sulla mappa o sui dati…" aria-label="Messaggio per l'assistente"></textarea>
+            <button type="submit" id="ai-send" title="Invia" aria-label="Invia"><svg width="16" height="16" aria-hidden="true"><use href="#i-send"/></svg></button>
+          </form>
+          <p class="field-msg">L'assistente vede la vista e i layer della mappa, non le immagini. Verifica i dati importanti sulle fonti.</p>
+        </div>
+      </aside>
+      <nav class="rail right" aria-label="Pannelli a destra">
+        <button type="button" id="rail-ai" aria-pressed="false" aria-controls="ai" title="Assistente AI">
+          <svg width="18" height="18" aria-hidden="true"><use href="#i-ai"/></svg>
+          <span class="vlabel">AI</span>
+        </button>
+      </nav>
     </div>
 
     <div class="status" aria-live="off">
@@ -326,7 +386,9 @@
         // the catalog manifest of this environment, read from the bucket (fresh, and range requests work).
         var TILES_BUCKET = "https://redeep-tiles.ams3.digitaloceanspaces.com";
         var ENV = /redeep-web-prod/.test(location.hostname) ? "prod" : "staging";
-        var OVERLAY_COLORS = ["#ff7a45", "#36cfc9", "#ffc53d", "#b37feb", "#f759ab", "#95de64"];
+        var OVERLAY_COLORS = ["#ff7a45", "#36cfc9", "#ffc53d", "#b37feb", "#f759ab", "#95de64", "#4096ff", "#d4380d", "#13a8a8", "#9254de", "#d48806", "#389e0d"];
+        // Default colour from the dataset id: the same layer keeps its colour whatever else the catalog publishes.
+        function colorFor(id) { var h = 0; for (var i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0; return OVERLAY_COLORS[Math.abs(h) % OVERLAY_COLORS.length]; }
         var ATTRIBUTION =
           '<a href="https://openmaptiles.org/" target="_blank" rel="noopener">&copy; OpenMapTiles</a> ' +
           '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">&copy; OpenStreetMap contributors</a>';
@@ -1144,7 +1206,55 @@
         // ------------------------------------------------------------------ overlays (manifest)
         // Thematic layers start hidden: the catalog publishes dozens, the user turns on the ones needed
         // (or opens a link with #overlay=<id>). Choices made in the panel stay in localStorage.
-        function ov(id) { return ovState[id] || (ovState[id] = { visible: false, opacity: 1 }); }
+        // added: the layer is in the Layer panel (picked from the Browser); before this flag a layer was there if visible.
+        function ov(id) {
+          var s = ovState[id] || (ovState[id] = { visible: false, opacity: 1 });
+          if (s.added === undefined) s.added = !!s.visible;
+          return s;
+        }
+        function ovColor(d) { return ov(d.id).color || d.color; }
+        // Readable names: the catalog names many files "<Family> — <file name>"; the file name becomes a short title.
+        var PROVIDERS = [
+          [/^(dbsm|gba|globfp)-/, "Edifici: fonti europee e mondiali"], [/^ispra-/, "ISPRA"], [/^istat-/, "ISTAT"], [/^ingv-/, "INGV"],
+          [/^arpa-/, "ARPA"], [/^lombardia-/, "Regione Lombardia"], [/^piemonte-/, "Regione Piemonte"], [/^mase-/, "Ministero dell'Ambiente (MASE)"],
+          [/^osm-/, "OpenStreetMap"], [/^overture-/, "Overture Maps"],
+        ];
+        function providerOf(d) { for (var i = 0; i < PROVIDERS.length; i++) if (PROVIDERS[i][0].test(d.id)) return PROVIDERS[i][1]; return "Altri dati"; }
+        var NAME_STOP = { v: 1, "do": 1, dbgt: 1, diss: 1, bdtre: 1, edificato: 1, manufatti: 1, geotecnica: 1, carta: 1, suoli: 1 };
+        var NAME_FIX = [
+          [/^edi min\b/, "edifici minori"], [/^edifc\b/, "edifici"], [/\bcr edf is\b/, "– ingombro al suolo"], [/\bcr edf me\b/, "– massimo ingombro"],
+          [/ sr$/, " (SR)"], [/^un vol$/, "unità volumetriche"],
+          [/^csspln$/, "sorgenti composite (piano)"], [/^csstop$/, "sorgenti composite (traccia superiore)"], [/^dss$/, "sorgenti dibattute"],
+          [/^iss$/, "sorgenti individuali"], [/^subdzon$/, "zone di subduzione"],
+          [/^hph\b.*/, "pericolosità elevata (P3)"], [/^mph\b.*/, "pericolosità media (P2)"], [/^lph\b.*/, "pericolosità bassa (P1)"],
+          [/^geofisica lin$/, "geofisica (linee)"], [/^geofisica pun$/, "geofisica (punti)"], [/ tras$/, " trasporto"], [/^suoli$/, "carta dei suoli"],
+        ];
+        var nameCache = {};
+        function prettyName(d) {
+          if (nameCache[d.id]) return nameCache[d.id];
+          var name = d.name || d.id, cut = name.lastIndexOf(" — "), rest = cut < 0 ? "" : name.slice(cut + 3);
+          // Already a name for people (capitals, e.g. "DBSM R2025 — edifici Italia"): kept whole.
+          if (cut < 0 || rest !== rest.toLowerCase()) return (nameCache[d.id] = { title: name, family: providerOf(d) });
+          var family = name.slice(0, cut).replace(/\s*\([^)]*\)/g, ""), words = rest.split(/\s+/);
+          var stop = {};
+          d.id.split("-").slice(0, 2).concat(family.toLowerCase().split(/[^a-z0-9]+/)).forEach(function (w) { stop[w] = 1; });
+          while (words.length > 1 && (stop[words[0]] || NAME_STOP[words[0]])) words.shift();
+          var t = words.join(" ");
+          NAME_FIX.forEach(function (f) { t = t.replace(f[0], f[1]); });
+          return (nameCache[d.id] = { title: t.charAt(0).toUpperCase() + t.slice(1), family: family });
+        }
+        function addOverlay(d) {
+          var st = ov(d.id);
+          st.added = true; st.visible = true;
+          selected = "ov:" + d.id;
+          persist(); applyOverlays(); renderLayers(); renderTree();
+          showNotice("«" + prettyName(d).title + "» aggiunto ai layer.");
+        }
+        function removeOverlay(d) {
+          var st = ov(d.id);
+          st.added = false; st.visible = false;
+          persist(); applyOverlays(); renderLayers(); renderTree();
+        }
         function ovLayerIds(d) {
           var ids = [];
           d.layers.forEach(function (vl, n) { ["fill", "line", "circle", "tree"].forEach(function (t) { ids.push("ovl-" + d.id + "-" + n + "-" + t); }); });
@@ -1160,9 +1270,9 @@
               var pre = "ovl-" + d.id + "-" + n + "-";
               if (map.getLayer(pre + "fill")) return;
               map.addLayer({ id: pre + "fill", type: "fill", source: srcId, "source-layer": vl, filter: ["==", ["geometry-type"], "Polygon"],
-                paint: { "fill-color": d.color, "fill-opacity": 0.3 } });
+                paint: { "fill-color": ovColor(d), "fill-opacity": 0.3 } });
               map.addLayer({ id: pre + "line", type: "line", source: srcId, "source-layer": vl, filter: ["!=", ["geometry-type"], "Point"],
-                paint: { "line-color": d.color, "line-width": 1.5 } });
+                paint: { "line-color": ovColor(d), "line-width": 1.5 } });
               // Liberty Verde: OSM tree points drawn as trees (growing with the zoom) instead of circles.
               if (styleId === "liberty-verde" && isTreeDataset(d)) {
                 map.addLayer({ id: pre + "tree", type: "symbol", source: srcId, "source-layer": vl, minzoom: 14, filter: ["==", ["geometry-type"], "Point"],
@@ -1171,7 +1281,7 @@
                 return;
               }
               map.addLayer({ id: pre + "circle", type: "circle", source: srcId, "source-layer": vl, filter: ["==", ["geometry-type"], "Point"],
-                paint: { "circle-color": d.color, "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 2.5, 12, 5], "circle-stroke-color": "#ffffff", "circle-stroke-width": 1 } });
+                paint: { "circle-color": ovColor(d), "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 2.5, 12, 5], "circle-stroke-color": "#ffffff", "circle-stroke-width": 1 } });
             });
           });
           applyOverlays();
@@ -1184,12 +1294,12 @@
             ovLayerIds(d).forEach(function (id) {
               if (!map.getLayer(id)) return;
               // With the 3D trees of Liberty Verde the 2D tree icons give way.
-              map.setLayoutProperty(id, "visibility", st.visible && !(V3.ok && /-tree$/.test(id)) ? "visible" : "none");
-              var k = Number(st.opacity);
-              if (/-fill$/.test(id)) setPaint(id, "fill-opacity", 0.3 * k);
-              else if (/-line$/.test(id)) setPaint(id, "line-opacity", k);
+              map.setLayoutProperty(id, "visibility", st.added && st.visible && !(V3.ok && /-tree$/.test(id)) ? "visible" : "none");
+              var k = Number(st.opacity), c = ovColor(d);
+              if (/-fill$/.test(id)) { setPaint(id, "fill-opacity", 0.3 * k); setPaint(id, "fill-color", c); }
+              else if (/-line$/.test(id)) { setPaint(id, "line-opacity", k); setPaint(id, "line-color", c); }
               else if (/-tree$/.test(id)) setPaint(id, "icon-opacity", k);
-              else { setPaint(id, "circle-opacity", k); setPaint(id, "circle-stroke-opacity", k); }
+              else { setPaint(id, "circle-opacity", k); setPaint(id, "circle-stroke-opacity", k); setPaint(id, "circle-color", c); }
               map.moveLayer(id);
             });
           });
@@ -1199,7 +1309,19 @@
         // and, one model at a time, the 3D terrain. Hillshade and terrain read two sources of the same archive,
         // as MapLibre advises. Terrarium-encoded PMTiles from scripts/tiles/terrain.py (redeep-platform).
         function trState(id) { var s = ov("t:" + id); if (s.d3 === undefined) s.d3 = false; return s; }
-        function terrain3d() { return terrains.filter(function (d) { return trState(d.id).d3; })[0] || null; }
+        function terrain3d() { return terrains.filter(function (d) { var s = trState(d.id); return s.d3 && s.added; })[0] || null; }
+        function addTerrain(d) {
+          var st = trState(d.id);
+          st.added = true; st.visible = true;
+          selected = "tr:" + d.id;
+          persist(); applyTerrains(); renderLayers(); renderTree();
+          showNotice("«" + d.name + "» aggiunto ai layer: occhio per l'ombreggiatura, montagna per il 3D.");
+        }
+        function removeTerrain(d) {
+          var st = trState(d.id);
+          st.added = false; st.visible = false; st.d3 = false;
+          persist(); applyTerrains(); renderLayers(); renderTree();
+        }
         function demSource(d) { return { type: "raster-dem", url: "pmtiles://" + d.url, tileSize: d.tileSize, encoding: d.encoding, attribution: d.attribution }; }
         function addTerrainLayers() {
           if (!map || !map.getStyle()) return;
@@ -1218,7 +1340,7 @@
           terrains.forEach(function (d) {
             var st = trState(d.id), id = "trl-" + d.id;
             if (!map.getLayer(id)) return;
-            map.setLayoutProperty(id, "visibility", st.visible ? "visible" : "none");
+            map.setLayoutProperty(id, "visibility", st.added && st.visible ? "visible" : "none");
             setPaint(id, "hillshade-exaggeration", 0.6 * Number(st.opacity));
           });
           var t = terrain3d(), cur = map.getTerrain();
@@ -1237,6 +1359,9 @@
         function terrainCards() {
           terrains.forEach(function (d) {
             var st = trState(d.id);
+            if (!st.added) return;
+            var del = iconBtn("trash", "Togli dai layer", function (e) { e.stopPropagation(); removeTerrain(d); });
+            del.classList.add("danger");
             var info = iconBtn("info", "Informazioni", function (e) { e.stopPropagation(); openInfo["tr:" + d.id] = !openInfo["tr:" + d.id]; renderLayers(); });
             var d3 = iconBtn("terrain", st.d3 ? "Spegni il rilievo 3D" : "Rilievo 3D", function (e) { e.stopPropagation(); toggle3d(d); }, { "aria-pressed": String(st.d3) });
             cardsEl.appendChild(card({
@@ -1248,10 +1373,13 @@
               opacity: st.opacity,
               onEye: function () { st.visible = !st.visible; persist(); applyTerrains(); renderLayers(); },
               onOpacity: function (v) { st.opacity = v; persist(); applyTerrains(); },
-              tools: [d3, iconBtn("zoom", "Zoom sul layer", function (e) { e.stopPropagation(); zoomOverlay(d); }), null, info],
+              subtitle: "Rilievo e quota",
+              tools: [d3, iconBtn("zoom", "Zoom sul layer", function (e) { e.stopPropagation(); zoomOverlay(d); }), null, info, del],
               menu: [
                 { label: st.d3 ? "Spegni il rilievo 3D" : "Rilievo 3D (un modello alla volta)", run: function () { toggle3d(d); } },
                 { label: "Zoom sul layer", run: function () { zoomOverlay(d); } },
+                "-",
+                { label: "Togli dai layer", run: function () { removeTerrain(d); } },
               ],
               info: "Modello di elevazione dal catalogo Redeep (" + d.id + ", versione " + d.version + "). Occhio: rilievo ombreggiato " +
                 "(l'opacità ne regola l'intensità). Montagna: rilievo 3D, un modello alla volta. Fuori dall'area coperta la quota vale 0 m.",
@@ -1270,7 +1398,7 @@
                 var url = bucketUrl(d);
                 return new pmtiles.PMTiles(url).getMetadata().then(function (meta) {
                   var vls = ((meta && meta.vector_layers) || []).map(function (l) { return l.id; });
-                  return vls.length ? { id: d.id, name: d.name, url: url, bounds: d.bounds, attribution: d.attribution, version: d.version, layers: vls, color: OVERLAY_COLORS[i % OVERLAY_COLORS.length] } : null;
+                  return vls.length ? { id: d.id, name: d.name, url: url, bounds: d.bounds, attribution: d.attribution, license: d.license, version: d.version, layers: vls, color: colorFor(d.id) } : null;
                 }).catch(function () { return null; });
               })), Promise.all(dems.map(function (d) {
                 var url = bucketUrl(d);
@@ -1287,31 +1415,43 @@
               overlays = list.filter(Boolean).reverse(); // manifest: lower weight first; panel: top = above
               addOverlayLayers();
               renderLayers();
+              renderTree();
               var want = /(?:^|[#&])overlay=([a-z0-9-]+)/.exec(location.hash);
               var d = want && overlays.filter(function (o) { return o.id === want[1]; })[0];
-              if (d) { ov(d.id).visible = true; persist(); applyOverlays(); renderLayers(); zoomOverlay(d); }
+              if (d) { addOverlay(d); zoomOverlay(d); }
             })
             .catch(function () { /* no manifest yet: the map works without thematic layers */ });
         }
         function overlayCards() {
           overlays.forEach(function (d) {
             var st = ov(d.id);
+            if (!st.added) return;
+            var pn = prettyName(d);
             var info = iconBtn("info", "Informazioni", function (e) { e.stopPropagation(); openInfo["ov:" + d.id] = !openInfo["ov:" + d.id]; renderLayers(); });
+            var palette = iconBtn("palette", "Colore", function (e) { e.stopPropagation(); pickColor({ type: "ov", id: d.id }, ovColor(d)); });
+            var del = iconBtn("trash", "Togli dai layer", function (e) { e.stopPropagation(); removeOverlay(d); });
+            del.classList.add("danger");
             cardsEl.appendChild(card({
               id: "ov:" + d.id,
-              title: d.name,
+              title: pn.title,
+              subtitle: pn.family,
+              nameTitle: d.name,
               kind: "tematico",
-              color: d.color,
+              color: ovColor(d),
               visible: st.visible,
               opacity: st.opacity,
               onEye: function () { st.visible = !st.visible; persist(); applyOverlays(); renderLayers(); },
               onOpacity: function (v) { st.opacity = v; persist(); applyOverlays(); },
-              tools: [iconBtn("zoom", "Zoom sul layer", function (e) { e.stopPropagation(); zoomOverlay(d); }), null, info],
+              tools: [iconBtn("zoom", "Zoom sul layer", function (e) { e.stopPropagation(); zoomOverlay(d); }), palette, null, info, del],
               menu: [
                 { label: "Zoom sul layer", run: function () { zoomOverlay(d); } },
+                { label: "Cambia colore…", run: function () { pickColor({ type: "ov", id: d.id }, ovColor(d)); } },
+                { label: "Colore originale", run: function () { delete st.color; persist(); applyOverlays(); renderLayers(); } },
                 { label: "Opacità piena", run: function () { st.opacity = 1; persist(); applyOverlays(); renderLayers(); } },
+                "-",
+                { label: "Togli dai layer", run: function () { removeOverlay(d); } },
               ],
-              info: "Layer tematico dal catalogo Redeep (" + d.id + ", versione " + d.version + "). Strati: " + d.layers.join(", ") + ".",
+              info: d.name + ". Dal catalogo Redeep (" + d.id + ", versione " + d.version + ")" + (d.attribution ? "; " + d.attribution.replace(/<[^>]*>/g, "") : "") + ". Strati: " + d.layers.join(", ") + ".",
             }));
           });
         }
@@ -1332,6 +1472,158 @@
         Array.prototype.forEach.call(document.querySelectorAll("[data-close-panel]"), function (b) { b.addEventListener("click", function () { openPanel(""); }); });
         var startPanel = load("rd.panel", window.innerWidth > 720 ? "layers" : "");
         openPanel(startPanel === "browser" || startPanel === "layers" ? startPanel : "");
+
+        // ------------------------------------------------------------------ resizable panels (drag the edge; double click: default width)
+        Array.prototype.forEach.call(document.querySelectorAll("[data-resize]"), function (h) {
+          var v = h.dataset.resize, key = "rd.w" + v, root = document.documentElement.style;
+          var saved = load(key, null);
+          if (saved && window.innerWidth > 720) root.setProperty(v, saved + "px");
+          h.addEventListener("pointerdown", function (e) {
+            e.preventDefault();
+            h.setPointerCapture(e.pointerId);
+            h.classList.add("dragging");
+            var panel = h.parentElement, x0 = e.clientX, w0 = panel.getBoundingClientRect().width, right = panel.classList.contains("right");
+            function move(ev) {
+              var w = w0 + (right ? x0 - ev.clientX : ev.clientX - x0);
+              root.setProperty(v, Math.round(Math.max(260, Math.min(720, w, window.innerWidth - 320))) + "px");
+              if (map) map.resize();
+            }
+            function up() {
+              h.classList.remove("dragging");
+              h.removeEventListener("pointermove", move);
+              h.removeEventListener("pointerup", up);
+              save(key, Math.round(panel.getBoundingClientRect().width));
+            }
+            h.addEventListener("pointermove", move);
+            h.addEventListener("pointerup", up);
+          });
+          h.addEventListener("dblclick", function () { root.removeProperty(v); save(key, null); if (map) map.resize(); });
+        });
+
+        // ------------------------------------------------------------------ AI assistant (right panel)
+        // The page keeps the conversation (localStorage) and sends it with what the map shows to /api/chat
+        // (api/server.mjs), which answers as Server-Sent Events: {type: "text"|"error"|"done"}.
+        var AI_URL = "/api/chat";
+        var AI_OFF = "L'assistente AI non è ancora attivo su questo ambiente.";
+        var aiPanel = $("ai"), aiLog = $("ai-log"), aiInput = $("ai-input"), aiSend = $("ai-send");
+        var aiMsgs = (load("rd.ai", []) || []).filter(function (m) { return m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string"; });
+        var aiBusy = false, aiCtrl = null;
+        var AI_SUGGEST = [
+          "Cosa sto guardando in questa zona?",
+          "Che differenza c'è tra le fonti di edifici del catalogo?",
+          "Quali dati posso accendere per il rischio alluvioni e frane?",
+        ];
+        function openAi(on) {
+          aiPanel.hidden = !on;
+          $("rail-ai").setAttribute("aria-pressed", String(on));
+          save("rd.aiopen", on);
+          if (on && window.innerWidth <= 720) openPanel("");
+          if (map) setTimeout(function () { map.resize(); }, 0);
+          if (on) { renderAi(); aiInput.focus(); }
+        }
+        $("rail-ai").addEventListener("click", function () { openAi(aiPanel.hidden); });
+        document.querySelector("[data-close-ai]").addEventListener("click", function () { openAi(false); });
+        $("ai-clear").addEventListener("click", function () {
+          if (aiCtrl) aiCtrl.abort();
+          aiMsgs = []; save("rd.ai", aiMsgs); renderAi(); aiInput.focus();
+        });
+        function mdLite(text) { // escaped text; **bold** and "- " bullets only
+          return String(text).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; })
+            .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/^\s*[-*] /gm, "• ").replace(/^#{1,4} (.*)$/gm, "<b>$1</b>");
+        }
+        function aiBubble(role, text, extra) {
+          var b = el("div", { class: "ai-msg " + role + (extra ? " " + extra : "") });
+          if (role === "assistant") b.innerHTML = mdLite(text); else b.textContent = text;
+          aiLog.appendChild(b);
+          aiLog.scrollTop = aiLog.scrollHeight;
+          return b;
+        }
+        function renderAi() {
+          aiLog.textContent = "";
+          if (!aiMsgs.length) {
+            aiLog.appendChild(el("p", { class: "hint", text: "Chiedi informazioni sulla zona che stai guardando, sui dati del catalogo o su come usare la mappa." }));
+            var box = el("div", { class: "ai-suggest" });
+            AI_SUGGEST.forEach(function (t) { box.appendChild(el("button", { type: "button", text: t, onclick: function () { aiAsk(t); } })); });
+            aiLog.appendChild(box);
+          }
+          aiMsgs.forEach(function (m) { aiBubble(m.role, m.content); });
+        }
+        function plain(html) { return String(html || "").replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim(); }
+        /** What the map shows now, for the assistant (sent as JSON with every message). */
+        function mapContext() {
+          var c = { ambiente: ENV, sfondo: (styleDef(styleId) || {}).label, vista_globo: globe };
+          if (map) {
+            var ce = map.getCenter(), b = map.getBounds();
+            c.vista = { centro_lat_lon: [+ce.lat.toFixed(5), +ce.lng.toFixed(5)], zoom: +map.getZoom().toFixed(2), inclinazione_gradi: Math.round(map.getPitch()),
+              area_ovest_sud_est_nord: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(function (n) { return +n.toFixed(4); }) };
+          }
+          c.layer_tematici_sulla_mappa = overlays.filter(function (d) { return ov(d.id).added; }).map(function (d) {
+            return { nome: d.name, acceso: ov(d.id).visible, opacita: ov(d.id).opacity, zoom_minimo: d.minZoom };
+          });
+          c.rilievo = terrains.filter(function (d) { return trState(d.id).added; }).map(function (d) {
+            return { nome: d.name, ombreggiatura: trState(d.id).visible, rilievo_3d: trState(d.id).d3 };
+          });
+          c.componenti_separate_dello_sfondo = comps.map(function (x) { return { nome: (groupDef(x.id) || {}).label, acceso: x.visible }; });
+          c.catalogo_disponibile = overlays.concat(terrains).map(function (d) {
+            var t = d.name + " [" + d.version + "]" + (d.license ? " · licenza: " + plain(d.license) : "") + (d.attribution ? " · " + plain(d.attribution) : "");
+            return t.length > 220 ? t.slice(0, 217) + "…" : t;
+          });
+          return c;
+        }
+        function aiAutosize() { aiInput.style.height = "auto"; aiInput.style.height = Math.min(160, aiInput.scrollHeight + 2) + "px"; }
+        aiInput.addEventListener("input", aiAutosize);
+        aiInput.addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); aiAsk(aiInput.value); } });
+        $("ai-form").addEventListener("submit", function (e) { e.preventDefault(); aiAsk(aiInput.value); });
+        function aiAsk(text) {
+          text = String(text || "").trim();
+          if (!text || aiBusy) return;
+          if (!aiMsgs.length) aiLog.textContent = "";
+          aiMsgs.push({ role: "user", content: text });
+          aiBubble("user", text);
+          aiInput.value = ""; aiAutosize();
+          var out = aiBubble("assistant", "", "pending"), got = "";
+          aiBusy = true; aiSend.disabled = true; aiCtrl = new AbortController();
+          fetch(AI_URL, { method: "POST", headers: { "content-type": "application/json" }, signal: aiCtrl.signal,
+            body: JSON.stringify({ messages: aiMsgs.slice(-20), context: mapContext() }) })
+            .then(function (r) {
+              var type = r.headers.get("content-type") || "";
+              if (!r.ok) return r.json().catch(function () { return {}; }).then(function (j) { throw new Error(j.error || (r.status === 404 || r.status === 405 ? AI_OFF : "Errore " + r.status + ".")); });
+              if (!r.body || type.indexOf("event-stream") < 0) throw new Error(AI_OFF);
+              var reader = r.body.getReader(), dec = new TextDecoder(), buf = "", failure = null;
+              function pump() {
+                return reader.read().then(function (x) {
+                  if (x.done) return;
+                  buf += dec.decode(x.value, { stream: true });
+                  var parts = buf.split("\n\n");
+                  buf = parts.pop();
+                  parts.forEach(function (part) {
+                    var ev;
+                    try { ev = JSON.parse(part.replace(/^data: /, "")); } catch (e) { return; }
+                    if (ev.type === "text") { got += ev.text; out.innerHTML = mdLite(got); aiLog.scrollTop = aiLog.scrollHeight; }
+                    else if (ev.type === "error") failure = ev.message;
+                  });
+                  return pump();
+                });
+              }
+              return pump().then(function () { if (failure) throw new Error(failure); });
+            })
+            .then(function () {
+              if (!got) throw new Error("Nessuna risposta dall'assistente.");
+              out.classList.remove("pending");
+              aiMsgs.push({ role: "assistant", content: got });
+              save("rd.ai", aiMsgs.slice(-40));
+            })
+            .catch(function (e) {
+              // The question goes back in the box: the conversation stays user/assistant in turn.
+              if (aiMsgs.length && aiMsgs[aiMsgs.length - 1].role === "user") aiMsgs.pop();
+              if (!got) out.remove(); else out.classList.remove("pending");
+              if (e && e.name === "AbortError") return;
+              aiBubble("error", (e && e.message) || "Errore dell'assistente AI.");
+              if (!aiInput.value) { aiInput.value = text; aiAutosize(); }
+            })
+            .then(function () { aiBusy = false; aiSend.disabled = false; aiCtrl = null; });
+        }
+        openAi(load("rd.aiopen", false) === true && window.innerWidth > 720);
 
         // ------------------------------------------------------------------ menus
         var menu = $("menu");
@@ -1358,9 +1650,20 @@
         var selected = null;
         var openInfo = {};
         var colorInput = $("color-input");
-        var colorTarget = null;
+        var colorTarget = null; // { type: "comp" | "ov", id }
+        function pickColor(target, current) {
+          colorTarget = target;
+          colorInput.value = /^#[0-9a-f]{6}$/i.test(current || "") ? current : "#ff7a45";
+          colorInput.click();
+        }
         colorInput.addEventListener("input", function () {
-          var c = comp(colorTarget);
+          if (!colorTarget) return;
+          if (colorTarget.type === "ov") {
+            ov(colorTarget.id).color = colorInput.value;
+            persist(); applyOverlays(); renderLayers();
+            return;
+          }
+          var c = comp(colorTarget.id);
           if (!c) return;
           c.color = colorInput.value;
           persist();
@@ -1412,7 +1715,7 @@
           var eye = iconBtn(opts.visible ? "eye" : "eye-off", opts.visible ? "Nascondi" : "Mostra", function (e) { e.stopPropagation(); opts.onEye(); });
           var name = el("button", { type: "button", class: "name", title: opts.nameTitle || opts.title, onclick: opts.onName || function () {} }, [
             opts.color ? chip(opts.color) : icon("layers", 15),
-            el("span", { text: opts.title }),
+            el("span", { class: "txt" }, [el("span", { text: opts.title }), opts.subtitle ? el("small", { text: opts.subtitle }) : null]),
           ]);
           var more = iconBtn("more", "Altre azioni", function (e) { e.stopPropagation(); openMenu(more, opts.menu); }, { "data-menu": "1", "aria-haspopup": "menu" });
           box.appendChild(el("div", { class: "layer-row" }, [el("span", { class: "grip", "aria-hidden": "true", text: "⋮⋮" }), eye, name, el("span", { class: "kind", text: opts.kind }), more]));
@@ -1431,6 +1734,10 @@
           cardsEl.textContent = "";
           overlayCards();
           terrainCards();
+          if ((overlays.length || terrains.length) && !cardsEl.children.length) {
+            cardsEl.appendChild(el("p", { class: "hint" }, [document.createTextNode("Nessun dato tematico sulla mappa. Aprili dal "),
+              el("a", { href: "#", text: "Browser", onclick: function (e) { e.preventDefault(); openPanel("browser"); } }), document.createTextNode(" con il pulsante +.")]));
+          }
           var present = presentGroups().map(function (g) { return g.id; });
           comps.forEach(function (c, i) {
             var g = groupDef(c.id);
@@ -1439,12 +1746,7 @@
             var down = iconBtn("down", "Sposta sotto", function (e) { e.stopPropagation(); moveComp(c.id, 1); });
             up.disabled = i === 0;
             down.disabled = i === comps.length - 1;
-            var palette = iconBtn("palette", "Colore", function (e) {
-              e.stopPropagation();
-              colorTarget = c.id;
-              colorInput.value = c.color || g.color;
-              colorInput.click();
-            });
+            var palette = iconBtn("palette", "Colore", function (e) { e.stopPropagation(); pickColor({ type: "comp", id: c.id }, c.color || g.color); });
             var info = iconBtn("info", "Informazioni", function (e) { e.stopPropagation(); openInfo[c.id] = !openInfo[c.id]; renderLayers(); });
             var del = iconBtn("trash", "Rimetti nello Sfondo", function (e) { e.stopPropagation(); removeComp(c.id); });
             del.classList.add("danger");
@@ -1520,9 +1822,11 @@
         // ------------------------------------------------------------------ browser tree
         var treeEl = $("tree");
         var treeOpen = load("rd.tree", null) || { basemaps: true, comps: true, recent: true };
-        function section(key, title, count, items) {
-          var d = el("details", treeOpen[key] ? { open: "" } : {});
-          d.addEventListener("toggle", function () { treeOpen[key] = d.open; save("rd.tree", treeOpen); });
+        if (treeOpen.thematic === undefined) treeOpen.thematic = true;
+        if (treeOpen.terrain === undefined) treeOpen.terrain = true;
+        function section(key, title, count, items, forceOpen) {
+          var d = el("details", treeOpen[key] || forceOpen ? { open: "" } : {});
+          d.addEventListener("toggle", function () { if ($("browser-q").value.trim()) return; treeOpen[key] = d.open; save("rd.tree", treeOpen); }); // a search opens folders without remembering it
           d.appendChild(el("summary", {}, [el("span", { class: "chev" }, [icon("chev", 14)]), icon("folder", 15), el("span", { text: title }), count != null ? el("span", { class: "count", text: String(count) }) : null]));
           var ul = el("ul", { class: "items" });
           if (!items.length) ul.appendChild(el("li", { class: "empty", text: "Vuoto" }));
@@ -1547,6 +1851,40 @@
             added ? el("span", { class: "tag on", text: "nei layer" }) : inStyle ? iconBtn("plus", "Aggiungi «" + g.label + "» ai layer", function () { addComp(g.id); }) : null,
           ]);
         }
+        function overlayItem(d) {
+          var st = ov(d.id), pn = prettyName(d);
+          return el("li", { title: d.name }, [
+            chip(ovColor(d)),
+            el("span", { class: "label" }, [el("b", { text: pn.title }), el("small", { text: pn.family + " · " + d.version })]),
+            st.added ? el("span", { class: "tag on", text: "nei layer" }) : iconBtn("plus", "Aggiungi «" + pn.title + "» ai layer", function () { addOverlay(d); }),
+          ]);
+        }
+        function terrainItem(d) {
+          var st = trState(d.id);
+          return el("li", { title: d.name }, [
+            chip("#8c6d46"),
+            el("span", { class: "label" }, [el("b", { text: d.name }), el("small", { text: "Ombreggiatura e rilievo 3D · " + d.version })]),
+            st.added ? el("span", { class: "tag on", text: "nei layer" }) : iconBtn("plus", "Aggiungi «" + d.name + "» ai layer", function () { addTerrain(d); }),
+          ]);
+        }
+        /** Thematic data by provider; inside a provider, files of the same family ("<Family> — …") share a folder. */
+        function thematicTree(list, q) {
+          var byProv = {}, order = [];
+          list.forEach(function (d) { var p = providerOf(d); if (!byProv[p]) { byProv[p] = []; order.push(p); } byProv[p].push(d); });
+          order.sort(function (a, b) { return a === "Altri dati" ? 1 : b === "Altri dati" ? -1 : a.localeCompare(b, "it"); });
+          return order.map(function (p) {
+            var fam = {}, items = [];
+            byProv[p].forEach(function (d) { var f = prettyName(d).family; (fam[f] = fam[f] || []).push(d); });
+            byProv[p].forEach(function (d) {
+              var f = prettyName(d).family, group = fam[f];
+              if (d.name.indexOf(" — ") < 0 || group.length < 2) return items.push(overlayItem(d));
+              if (group[0] !== d) return;
+              var sub = section("fam:" + f, f, group.length, group.map(overlayItem), !!q);
+              items.push(el("li", { class: "sub" }, [sub]));
+            });
+            return el("li", { class: "sub" }, [section("prov:" + p, p, byProv[p].length, items, !!q)]);
+          });
+        }
         function renderTree() {
           var q = $("browser-q").value.trim().toLowerCase();
           var match = function (t) { return !q || t.toLowerCase().indexOf(q) >= 0; };
@@ -1557,6 +1895,11 @@
             var d = r.kind === "style" ? styleDef(r.id) : groupDef(r.id);
             return d && match(d.label);
           });
+          var th = overlays.filter(function (d) { var pn = prettyName(d); return match(d.name + " " + pn.title + " " + pn.family + " " + providerOf(d)); })
+            .sort(function (a, b) { return a.name.localeCompare(b.name, "it"); });
+          var dm = terrains.filter(function (d) { return match(d.name + " rilievo quota dtm dsm"); });
+          treeEl.appendChild(section("thematic", "Dati tematici", th.length, thematicTree(th, q), !!q && th.length > 0));
+          treeEl.appendChild(section("terrain", "Rilievo e quota", dm.length, dm.map(terrainItem), !!q && dm.length > 0));
           treeEl.appendChild(section("basemaps", "Mappe di base", bm.length, bm.map(basemapItem)));
           treeEl.appendChild(section("comps", "Componenti della mappa", cg.length, cg.map(compItem)));
           treeEl.appendChild(section("recent", "Recenti", null, rc.map(function (r) { return r.kind === "style" ? basemapItem(styleDef(r.id)) : compItem(groupDef(r.id)); })));
@@ -1767,6 +2110,8 @@
           var g = GROUPS.filter(function (x) { return q && (x.label.toLowerCase().indexOf(q) >= 0 || x.note.toLowerCase().indexOf(q) >= 0); })[0];
           if (s) { selectStyle(s.id); msg.textContent = "Sfondo: " + s.label; return; }
           if (g && layersOf(g.id).length) { addComp(g.id); msg.textContent = "«" + g.label + "» nei layer."; return; }
+          var o = overlays.filter(function (x) { var pn = prettyName(x); return q && (x.name + " " + pn.title).toLowerCase().indexOf(q) >= 0; })[0];
+          if (o) { addOverlay(o); msg.textContent = "«" + prettyName(o).title + "» nei layer."; return; }
           msg.textContent = "Scrivi il nome di un layer (es. edifici) o latitudine e longitudine (es. 45.07, 7.68).";
         });
 

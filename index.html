@@ -1048,13 +1048,68 @@
           var p = demPos(d, lng, lat);
           return demLoad(d, p.z, p.tx, p.ty).then(function (t) { return t ? demSample(t, p.u, p.v, true) : null; });
         }
-        // 3D layers on the terrain: per tile, recomputed as more terrain tiles arrive (DEM.ver in the view key).
+        // ------------------------------------------------------------------ the terrain as MapLibre draws it
+        // maplibre-gl 5.6 (src/render/terrain.ts, src/source/terrain_source_cache.ts): each render tile of zoom z uses
+        // the DEM tile of zoom z-1 (capped at the archive's max zoom; a loaded parent while that one loads), read at the
+        // vertices of a 128×128 mesh, two triangles per cell (diagonal from top-left to bottom-right). Away from the
+        // camera the view uses coarser tiles than demZ: measured in Genoa at zoom 15, up to 100 m apart. The 3D layers
+        // stand on this surface, the one on screen, the same way MapLibre's own extrusions read their terrain on the GPU.
+        var TERR = { list: [], sig: "", v: new Map() };
+        function terrRefresh() {
+          var t = map && map.terrain, sc = t && t.sourceCache, list = [];
+          if (sc && sc.getRenderableTiles) sc.getRenderableTiles().forEach(function (tile) {
+            if (!tile) return;
+            var id = tile.tileID, src = sc.getSourceTile(id, true);
+            list.push({ id: id, z: id.canonical.z, x: id.canonical.x, y: id.canonical.y, k: id.key + ">" + (src && src.dem ? src.tileID.key : "-") });
+          });
+          list.sort(function (a, b) { return b.z - a.z; });
+          TERR.list = list;
+          TERR.sig = list.map(function (e) { return e.k; }).join(",");
+          if (TERR.v.size > 300000) TERR.v.clear();
+          return TERR.sig;
+        }
+        function terrVertex(t, e, i, j) {
+          var k = e.k + ":" + i + ":" + j, v = TERR.v.get(k);
+          if (v === undefined) {
+            var M = t.meshSize, X = 8192; // EXTENT; getDEMElevation reads 0 at x = EXTENT, the shader reads the edge
+            v = t.getElevation(e.id, Math.min(i * X / M, X - 1e-3), Math.min(j * X / M, X - 1e-3), X);
+            TERR.v.set(k, v);
+          }
+          return v;
+        }
+        function strHash(str) { var h = 0; for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return h; }
+        /** Height (m) of the terrain on screen at a point; null outside the drawn tiles. */
+        function terrZ(lng, lat) {
+          var t = map && map.terrain;
+          if (!t || !TERR.list.length) return null;
+          var s = Math.sin((lat * Math.PI) / 180), mx = (lng + 180) / 360, my = 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+          for (var n = 0; n < TERR.list.length; n++) {
+            var e = TERR.list[n], N = Math.pow(2, e.z), fx = mx * N - e.x, fy = my * N - e.y;
+            if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) continue;
+            var M = t.meshSize, gx = fx * M, gy = fy * M, i = Math.floor(gx), j = Math.floor(gy), ax = gx - i, ay = gy - j;
+            var v00 = terrVertex(t, e, i, j), v11 = terrVertex(t, e, i + 1, j + 1);
+            return ay >= ax ? v00 * (1 - ay) + terrVertex(t, e, i, j + 1) * (ay - ax) + v11 * ax
+              : v00 * (1 - ax) + terrVertex(t, e, i + 1, j) * (ax - ay) + v11 * ay;
+          }
+          return null;
+        }
+        /** The drawn terrain tiles over one deck tile ("…z/x/y"): its 3D objects are recomputed only when these change. */
+        function terrSigFor(key) {
+          var m = /(\d+)\/(\d+)\/(\d+)$/.exec(key);
+          if (!m) return TERR.sig;
+          var N = Math.pow(2, +m[1]), x0 = +m[2] / N, y0 = +m[3] / N, x1 = x0 + 1 / N, y1 = y0 + 1 / N;
+          return TERR.list.filter(function (e) {
+            var M = Math.pow(2, e.z);
+            return e.x / M < x1 && (e.x + 1) / M > x0 && e.y / M < y1 && (e.y + 1) / M > y0;
+          }).map(function (e) { return e.k; }).join(",");
+        }
+        // 3D layers on the terrain: per tile, recomputed when the terrain drawn under that tile changes.
         var groundCache = new Map();
         function grounded(key, make) {
-          var d = terrain3d(), k = key + "@" + (d && d.id) + ":" + DEM.ver;
+          var d = terrain3d(), k = key + "@" + (d && d.id) + ":" + DEM.ver + ":" + terrSigFor(key);
           if (!d) return make(null);
           if (groundCache.has(k)) return groundCache.get(k);
-          var v = make(function (lng, lat) { return demZ(d, lng, lat); });
+          var v = make(function (lng, lat) { var z = terrZ(lng, lat); return z != null ? z : demZ(d, lng, lat); });
           groundCache.set(k, v);
           if (groundCache.size > 400) groundCache.delete(groundCache.keys().next().value);
           return v;
@@ -1067,13 +1122,26 @@
             return out;
           });
         }
-        /** A building on a slope: walls from its lowest corner, roof as high above its highest corner as it was above the ground. */
+        // A building on a slope. Ground: the drawn terrain along the whole outline (every ~4 m, not only at the corners).
+        // Roof: flat, at the height above the LOWEST ground contact, as OSM defines "height" (wiki Key:height and
+        // Simple 3D Buildings: "from the lowest point at ground level to the top"); on a slope steeper than the
+        // building is tall, at least V3_UPHILL above the highest ground, so it never vanishes into the hill.
+        // Walls: down to V3_BASEMENT below the lowest ground, hidden by the terrain: a "basement" as in MapLibre's own
+        // fill-extrusion on terrain (10 m there), which closes any gap where the ground dips between two samples.
+        var V3_BASEMENT = 3, V3_UPHILL = 3;
         function bldGround(d, zf) {
           var base = d.rings.map(function (ring) {
-            var lo = Infinity, hi = -Infinity;
-            ring.forEach(function (q) { var z = zf(q[0], q[1]); if (z != null) { if (z < lo) lo = z; if (z > hi) hi = z; } });
-            return lo === Infinity ? null : [lo, hi - lo];
+            var lo = Infinity, hi = -Infinity, kx = Math.cos((ring[0][1] * Math.PI) / 180) * 111320;
+            var take = function (lng, lat) { var z = zf(lng, lat); if (z != null) { if (z < lo) lo = z; if (z > hi) hi = z; } };
+            for (var i = 0; i < ring.length; i++) {
+              var a = ring[i], c = ring[(i + 1) % ring.length];
+              var n = Math.max(1, Math.min(50, Math.ceil(Math.hypot((c[0] - a[0]) * kx, (c[1] - a[1]) * 111320) / 4)));
+              for (var s = 0; s < n; s++) take(a[0] + ((c[0] - a[0]) * s) / n, a[1] + ((c[1] - a[1]) * s) / n);
+            }
+            return lo === Infinity ? null : { lo: lo, hi: hi };
           });
+          // what to add to a point that was h above flat ground
+          var dz = function (b, h) { return Math.max(b.lo, b.hi + Math.min(Math.max(h, 0), V3_UPHILL) - h); };
           var up = function (q, dz) { return [q[0], q[1], (q[2] || 0) + dz]; };
           var lay = function (x) { // shadows: every point on the ground under it
             if (typeof x[0] === "number") { var z = zf(x[0], x[1]); return [x[0], x[1], (z == null ? 0 : z) + V3_GROUND_LIFT]; }
@@ -1081,10 +1149,16 @@
           };
           var has = function (o) { return base[o.bi]; };
           return {
-            solids: d.solids.filter(has).map(function (o) { var b = base[o.bi]; return { polygon: o.polygon.map(function (r) { return r.map(function (q) { return [q[0], q[1], b[0]]; }); }), h: o.h + b[1] }; }),
-            tops: d.tops.filter(has).map(function (o) { var b = base[o.bi]; return { polygon: o.polygon.map(function (r) { return r.map(function (q) { return up(q, b[0] + b[1]); }); }) }; }),
-            paths: d.paths.filter(has).map(function (o) { var b = base[o.bi]; return { path: o.path.map(function (q) { return up(q, b[0] + b[1]); }) }; }),
-            corners: d.corners.filter(has).map(function (o) { var b = base[o.bi]; return { path: [up(o.path[0], b[0]), up(o.path[1], b[0] + b[1])] }; }),
+            solids: d.solids.filter(has).map(function (o) {
+              var b = base[o.bi], z0 = b.lo - V3_BASEMENT;
+              return { polygon: o.polygon.map(function (r) { return r.map(function (q) { return [q[0], q[1], z0]; }); }), h: o.h + dz(b, o.h) - z0 };
+            }),
+            tops: d.tops.filter(has).map(function (o) { var b = base[o.bi]; return { polygon: o.polygon.map(function (r) { return r.map(function (q) { return up(q, dz(b, q[2] - 0.03)); }); }) }; }),
+            paths: d.paths.filter(has).map(function (o) { var b = base[o.bi]; return { path: o.path.map(function (q) { return up(q, dz(b, q[2] - V3_EDGE.lift)); }) }; }),
+            corners: d.corners.filter(has).map(function (o) {
+              var b = base[o.bi];
+              return { path: [up(o.path[0], b.lo - V3_BASEMENT), up(o.path[1], dz(b, o.path[1][2] - V3_EDGE.lift))] };
+            }),
             shadows: d.shadows.map(lay),
           };
         }
@@ -1248,6 +1322,8 @@
             map.getContainer().insertBefore(V3.haze, map.getContainer().querySelector(".maplibregl-control-container"));
             map.on("pitch", updateHaze);
             map.on("moveend", function () { if (styleId === "liberty-verde" || V3.flat) syncVerde3d(); });
+            // Terrain tiles that arrive after the move (or replace a coarser parent): the 3D layers follow the new surface.
+            map.on("idle", function () { if (styleId === "liberty-verde" && terrain3d() && V3.view && strHash(terrRefresh()) !== V3.view.ts) syncVerde3d(); });
           }
           var p = styleId === "liberty-verde" ? map.getPitch() : 0;
           V3.haze.style.opacity = String(Math.max(0, Math.min(1, (p - 10) / 45)));
@@ -1283,7 +1359,7 @@
           V3.view = { bVis: bc ? bc.visible : base.visible, bOp: Number(bc ? bc.opacity : base.opacity), bCol: rgbOf(bc && bc.color) || rgbOf(VERDE.roof),
             wCol: (rgbOf(bc && bc.color) || rgbOf(VERDE.ivory)).map(function (v, i) { return bc && bc.color ? Math.round(v * 0.95) : v; }),
             tVis: lc ? lc.visible : base.visible, tOp: Number(lc ? lc.opacity : base.opacity), lng: c.lng, lat: c.lat, ovOp: ovOp, m: !!V3.models,
-            dem: terrain3d() ? terrain3d().id : null, dv: terrain3d() ? DEM.ver : 0 };
+            dem: terrain3d() ? terrain3d().id : null, dv: terrain3d() ? DEM.ver : 0, ts: terrain3d() ? strHash(terrRefresh()) : 0 };
           var key = JSON.stringify(V3.view);
           // Shadows and 3D trees from zoom 15, within a box around the centre (bounded work; far away the haze).
           var z = map.getZoom(), show = z >= V3_MINZOOM;

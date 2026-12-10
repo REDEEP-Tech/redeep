@@ -4,9 +4,14 @@
 // the server streams one model turn; when the model asks for tools, the page runs them on the map and sends the
 // results back as the next request (the page keeps the conversation, this server keeps nothing).
 // Runs as an App Platform service next to the static site, same origin under /api (infra/staging-app.yaml).
-// Environment: ANTHROPIC_API_KEY (encrypted secret of the app, never in the repo), optional AI_MODEL, PORT.
+// GET /api/quota?lat=&lon= → height of a point read from the original 5 m DTM (Cloud Optimized GeoTIFF on Spaces,
+// one 512 px block per request through HTTP ranges): the value of the 5 m cell and the bilinear value between cells.
+// Environment: ANTHROPIC_API_KEY (encrypted secret of the app, never in the repo), optional AI_MODEL, PORT,
+// optional DTM_COG_URL.
 import http from "node:http";
 import Anthropic from "@anthropic-ai/sdk";
+import { fromUrl } from "geotiff";
+import proj4 from "proj4";
 
 const client = new Anthropic(); // reads ANTHROPIC_API_KEY
 const PORT = Number(process.env.PORT || 8080);
@@ -104,9 +109,9 @@ const TOOLS = [
 ];
 
 const hits = new Map(); // address → timestamps
-function allowed(addr) {
+function allowed(addr, perWindow = LIMIT.perWindow) {
   const now = Date.now(), list = (hits.get(addr) || []).filter((t) => now - t < LIMIT.windowMs);
-  if (list.length >= LIMIT.perWindow) { hits.set(addr, list); return false; }
+  if (list.length >= perWindow) { hits.set(addr, list); return false; }
   list.push(now); hits.set(addr, list);
   return true;
 }
@@ -204,10 +209,53 @@ async function chat(req, res) {
   res.end();
 }
 
+// ---- heights from the original DTM (HRDTM5m, Zenodo 18872933): Float32, 5 m cells, EPSG:6875 (RDN2008 / Italy zone)
+const DTM_URL = process.env.DTM_COG_URL || "https://redeep-storage.ams3.digitaloceanspaces.com/layers/op/dtm_italia_hrdtm5m/zenodo-18872933/hrdtm5m.tif";
+proj4.defs("EPSG:6875", "+proj=tmerc +lat_0=0 +lon_0=12 +k=0.9985 +x_0=7000000 +y_0=0 +ellps=GRS80 +units=m +no_defs +type=crs");
+const DTM_NODATA = -9999;
+let dtmImage = null; // header and block index read once, blocks cached by geotiff
+function dtm() {
+  if (!dtmImage) dtmImage = fromUrl(DTM_URL, { cacheSize: 256 }).then((t) => t.getImage(0)).catch((e) => { dtmImage = null; throw e; });
+  return dtmImage;
+}
+const valid = (v) => Number.isFinite(v) && v !== DTM_NODATA && v > -1000;
+async function quota(req, res, url) {
+  const addr = String(req.headers["do-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+  if (!allowed("q:" + addr, 600)) return json(res, 429, { error: "Troppe richieste: riprova tra qualche minuto." });
+  const lat = Number(url.searchParams.get("lat")), lon = Number(url.searchParams.get("lon"));
+  if (!(lat >= 35 && lat <= 48 && lon >= 6 && lon <= 19.5)) return json(res, 400, { error: "Punto fuori dall'Italia." });
+  try {
+    const img = await dtm();
+    const [x0, y0] = img.getOrigin(), [rx, ry] = img.getResolution(), W = img.getWidth(), H = img.getHeight();
+    const [e, n] = proj4("EPSG:4326", "EPSG:6875", [lon, lat]);
+    const col = (e - x0) / rx, row = (n - y0) / ry; // ry < 0
+    const ci = Math.floor(col), cj = Math.floor(row);
+    if (ci < 0 || cj < 0 || ci >= W || cj >= H) return json(res, 200, { fonte: "DTM 5 m originale", fuori: true });
+    // 3x3 cells around the point: its own cell and the four centres around it for the bilinear value
+    const i0 = Math.max(0, ci - 1), j0 = Math.max(0, cj - 1), i1 = Math.min(W, ci + 2), j1 = Math.min(H, cj + 2);
+    const [band] = await img.readRasters({ window: [i0, j0, i1, j1], samples: [0] });
+    const w = i1 - i0, at = (i, j) => band[(j - j0) * w + (i - i0)];
+    const cell = at(ci, cj);
+    const fx = col - 0.5, fy = row - 0.5, bi = Math.floor(fx), bj = Math.floor(fy), tx = fx - bi, ty = fy - bj;
+    const q = [[bi, bj], [bi + 1, bj], [bi, bj + 1], [bi + 1, bj + 1]].map(([i, j]) => (i >= i0 && i < i1 && j >= j0 && j < j1 ? at(i, j) : NaN));
+    const bil = q.every(valid) ? (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty : null;
+    json(res, 200, {
+      fonte: "DTM 5 m originale (HRDTM5m, Zenodo 18872933)",
+      cella: valid(cell) ? +cell.toFixed(3) : null,
+      interpolata: bil == null ? null : +bil.toFixed(3),
+      cella_rdn2008: { est: x0 + ci * rx + rx / 2, nord: y0 + cj * ry + ry / 2 },
+    });
+  } catch (err) {
+    console.error("quota:", err && err.message);
+    json(res, 502, { error: "DTM originale non raggiungibile." });
+  }
+}
+
 const INFO = JSON.stringify({ models: MODELS, default: DEFAULT_MODEL, system: SYSTEM, tools: TOOLS.map((t) => ({ name: t.name, description: t.description })) });
 
 http.createServer((req, res) => {
   const path = (req.url || "").split("?")[0].replace(/\/+$/, "");
+  if (req.method === "GET" && (path === "/api/quota" || path === "/quota")) return void quota(req, res, new URL(req.url, "http://x")).catch((e) => { console.error(e); if (!res.headersSent) res.writeHead(500); res.end(); });
   if (req.method === "GET" && (path === "/api/health" || path === "/health")) { res.writeHead(200); return res.end("ok"); }
   if (req.method === "GET" && (path === "/api/info" || path === "/info")) { res.writeHead(200, { "content-type": "application/json; charset=utf-8" }); return res.end(INFO); }
   if (req.method === "POST" && (path === "/api/chat" || path === "/chat")) return void chat(req, res).catch((e) => { console.error(e); if (!res.headersSent) res.writeHead(500); res.end(); });

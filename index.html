@@ -200,7 +200,8 @@
       .tool-box .small-btn { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 12.5px; }
       .tool-box .small-btn:hover { background: var(--hover); }
 
-      .maplibregl-popup-content { padding: 10px 12px; font-size: 12.5px; max-width: 300px; }
+      .maplibregl-popup-content { padding: 10px 12px; font-size: 12.5px; max-width: 340px; max-height: min(60vh, 520px); overflow-y: auto; }
+      .feat details summary { cursor: pointer; color: var(--muted); margin-top: 4px; }
       .feat { margin: 0 0 8px; }
       .feat:last-child { margin-bottom: 0; }
       .feat h4 { margin: 0 0 3px; font-size: 13px; }
@@ -2402,6 +2403,53 @@
           class: "Classe", subclass: "Sottoclasse", admin_level: "Livello amm.", brunnel: "Ponte/galleria", ref: "Sigla", network: "Rete",
           render_height: "Altezza (m)", ele: "Quota (m)", rank: "Rango", housenumber: "Civico", intermittent: "Intermittente", maritime: "Marittimo", disputed: "Conteso",
         };
+        // Thematic datasets (sources "ov-<id>"): every attribute is shown. Names and codes only where the source documents them:
+        // DBSM R2025 = JRC report "DBSM R2025: EU Digital Building Stock Model update…", Table 1 (doi 10.2760/0629989).
+        var FIELD_INFO = {
+          "dbsm-": {
+            labels: { height: "Altezza (m)", use: "Uso", epoch: "Epoca di costruzione", area: "Superficie dell'impronta (m²)",
+              source: "Fonte del poligono", rooftop_pv_potential_MWh_per_y: "Potenziale fotovoltaico del tetto (MWh/anno)", shapefactor: "Fattore di forma (m²/m³)" },
+            codes: {
+              use: { 0: "nessun uso assegnato", 1: "residenziale", 2: "non residenziale" },
+              epoch: { 0: "nessun dato", 1: "prima del 1980", 2: "1980–1990", 3: "1990–2000", 4: "2000–2010", 5: "2010–2020" },
+              source: { eub: "EUBUCCO (fonti ufficiali)", osm: "OpenStreetMap", msb: "Microsoft Building Footprints" },
+            },
+          },
+          "gba-": { labels: { height: "Altezza (m)", source: "Fonte del poligono", "var": "var" }, codes: { source: { osm: "OpenStreetMap" } },
+            note: "GlobalBuildingAtlas: il significato di «var» e dei codici di fonte diversi da osm non è documentato nelle pagine consultate (da verificare)." },
+          "globfp-": { labels: { Height: "Altezza (m)" } },
+          "piemonte-bdtre-": { labels: { edifc_uso: "Uso", edifc_ty: "Tipologia", edifc_stat: "Stato", edifc_mon: "Monumentale",
+            edi_min_ty: "Tipologia", edi_min_st: "Stato", data_acq: "Data di acquisizione", data_agg: "Data di aggiornamento",
+            data_fin: "Fine validità", sc_acq: "Scala di acquisizione", modo_prod: "Modo di produzione", ente_prod: "Ente produttore",
+            ente_for: "Ente fornitore", uuid: "Identificativo (UUID)" } },
+        };
+        var FIELD_WORDS = { slm: "s.l.m.", cod: "codice", desc: "descrizione", perc: "%", prov: "provincia", reg: "regione", sup: "superficie", id: "id", ha: "(ha)" };
+        function fieldInfo(dsId) {
+          for (var k in FIELD_INFO) if (dsId.indexOf(k) === 0) return FIELD_INFO[k];
+          return {};
+        }
+        function fieldLabel(k, info) {
+          if (info.labels && info.labels[k]) return info.labels[k];
+          var w = k.replace(/[_.]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim().toLowerCase().split(" ").map(function (x) { return FIELD_WORDS[x] || x; }).join(" ");
+          return w.charAt(0).toUpperCase() + w.slice(1);
+        }
+        /** A value for people: −999/−9999 → "non disponibile", ISO dates → gg/mm/aaaa, numbers in Italian, codes in words. */
+        function fieldValue(k, v, info) {
+          var codes = info.codes && info.codes[k];
+          if (codes && codes[v] != null) return codes[v] + " (" + v + ")";
+          if (typeof v === "number") {
+            if (v === -999 || v === -9999) return "non disponibile";
+            return v.toLocaleString("it-IT", { maximumFractionDigits: Math.abs(v) >= 100 ? 1 : 2 });
+          }
+          var s = String(v), m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(s);
+          if (m) return m[3] + "/" + m[2] + "/" + m[1] + (m[4] && m[4] !== "00:00" ? " " + m[4] : "");
+          if (s === "-999" || s === "-9999") return "non disponibile";
+          return s;
+        }
+        function fieldCell(v, text) {
+          return /^https?:\/\//.test(String(v)) ? el("td", {}, [el("a", { href: String(v), target: "_blank", rel: "noopener", text: "apri" })]) : el("td", { text: text });
+        }
+        var NAME_KEYS = /^(name|nome|names\.primary|sourcename|edifc_nome|edi_min_nm|nome_gazze|nome_gu|vino|nome_zvn|den_[a-z]+|comune|comune_nome|camp_nome|perf_nome|geof_nome)$/i;
         /** Heights of the clicked point from every elevation model of the catalog that covers it. */
         function heightBox(ll, dems) {
           var fmt = function (v, dec) { return v.toLocaleString("it-IT", { minimumFractionDigits: dec, maximumFractionDigits: dec }); };
@@ -2433,6 +2481,25 @@
           box.appendChild(el("p", { class: "hint", style: "margin:6px 0 0", text: "DTM: valore del file originale a 5 m. DSM: interpolato dai tasselli (30 m)." }));
           return box;
         }
+        /** Every attribute of a feature of a catalog dataset; after the first 12, the rest behind "altri campi". */
+        function featDataset(d, p) {
+          var info = fieldInfo(d.id), keys = Object.keys(p).filter(function (k) { return p[k] !== "" && p[k] != null; });
+          var nameKey = keys.filter(function (k) { return NAME_KEYS.test(k) && typeof p[k] === "string"; })[0];
+          var known = info.labels ? Object.keys(info.labels).filter(function (k) { return keys.indexOf(k) >= 0 && k !== nameKey; }) : [];
+          keys = known.concat(keys.filter(function (k) { return known.indexOf(k) < 0 && k !== nameKey; }));
+          var rows = el("table"), more = el("table");
+          keys.forEach(function (k, i) {
+            var text = fieldValue(k, p[k], info);
+            (i < 12 ? rows : more).appendChild(el("tr", {}, [el("td", { text: fieldLabel(k, info) }), fieldCell(p[k], text)]));
+          });
+          var isBld = /edifici|edificio|edifc|edi-min|un-vol/.test(d.id);
+          var kids = [el("span", { class: "grp", text: prettyName(d).title }), el("h4", { text: nameKey ? p[nameKey] : isBld ? "Edificio" : "Oggetto" })];
+          if (rows.children.length) kids.push(rows);
+          if (more.children.length) kids.push(el("details", {}, [el("summary", { text: "altri " + more.children.length + " campi" }), more]));
+          if (!keys.length) kids.push(el("p", { class: "hint", style: "margin:0", text: "Nessun attributo in questo dato." }));
+          if (info.note) kids.push(el("p", { class: "hint", style: "margin:6px 0 0", text: info.note }));
+          return el("div", { class: "feat" }, kids);
+        }
         function identify(e) {
           var feats = map.queryRenderedFeatures(e.point).filter(function (f) { return f.layer && f.sourceLayer; });
           var seen = {};
@@ -2449,8 +2516,10 @@
           if (!list.length) box.appendChild(el("p", { style: "margin:0", text: "Nessun oggetto qui." }));
           list.forEach(function (f) {
             var p = f.properties || {};
+            var ds = /^ov-/.test(f.source) ? overlays.filter(function (d) { return "ov-" + d.id === f.source; })[0] : null;
+            if (ds) { box.appendChild(featDataset(ds, p)); return; }
             var g = groupDef(groupOf({ "source-layer": f.sourceLayer, source: f.source })) || { label: f.sourceLayer };
-            var name = p["name:it"] || p.name || p["name:latin"] || p.housenumber || (p.class ? String(p.class) : "Oggetto");
+            var name = p["name:it"] || p.name || p["name:latin"] || p.housenumber || (p.class ? String(p.class) : f.sourceLayer === "building" ? "Edificio" : "Oggetto");
             var rows = el("table");
             Object.keys(p).filter(function (k) { return LABELS[k] && p[k] !== "" && p[k] != null; }).slice(0, 8).forEach(function (k) {
               rows.appendChild(el("tr", {}, [el("td", { text: LABELS[k] }), el("td", { text: String(p[k]) })]));
@@ -2459,7 +2528,7 @@
             box.appendChild(el("div", { class: "feat" }, [el("span", { class: "grp", text: g.label }), el("h4", { text: name }), rows.children.length ? rows : null]));
           });
           if (popup) popup.remove();
-          popup = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(e.lngLat).setDOMContent(box).addTo(map);
+          popup = new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(e.lngLat).setDOMContent(box).addTo(map);
         }
 
         // ------------------------------------------------------------------ measure tool

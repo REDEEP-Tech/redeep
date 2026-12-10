@@ -714,7 +714,15 @@
         var V3_TREES = { wood: [10, 0.85, 1], park: [14, 0.4, 1.15], orchard: [7, 0.9, 0.6], cemetery: [11, 0.6, 1] }; // spacing m, presence, size
         var TREES_URL = TILES_BUCKET + "/map/osm_alberi_italia.pmtiles"; // every OSM tree in Italy, z14 points (scripts/layers/osm_trees.sh)
         var V3_MAX_TREES = 16000; // per z14 tile (a whole forest tile at 10 m spacing fits)
-        var V3_LOAD = { mvt: { layers: ["landcover", "landuse"] } };
+        // landcover/landuse give the woods and parks; water, waterway, transportation and building keep trees off
+        // rivers, lakes, roads, railways and buildings (V3_KEEP_OFF).
+        var V3_LOAD = { mvt: { layers: ["landcover", "landuse", "water", "waterway", "transportation", "building"] } };
+        // Half widths in metres around lines where no tree stands (carriageway or riverbed plus a little room for the trunk).
+        var V3_KEEP_OFF = {
+          transportation: { motorway: 14, trunk: 11, primary: 9, secondary: 8, tertiary: 7, minor: 5, service: 4, track: 3, path: 1.5, rail: 4, transit: 3, "*": 4 },
+          waterway: { river: 10, canal: 7, stream: 3, "*": 2 },
+        };
+        var V3_MASK = 1024; // cells per z14 tile side (about 2.4 m at Italian latitudes)
         var V3_LOAD_BLD = { mvt: { layers: ["building"] } };
         var V3_TREE_RADIUS = 1600; // m from the view centre
         var V3_MINZOOM = 15;
@@ -806,6 +814,61 @@
           if (layer === "landuse" && p.class === "cemetery") return "cemetery";
           return null;
         }
+        /** Cells of a tile where no tree may stand: water and buildings (filled) and roads, railways and waterways
+         *  (lines widened by V3_KEEP_OFF). Tunnels do not count. */
+        function keepOffMask(content, mPerUnit) {
+          var M = V3_MASK, mask = new Uint8Array(M * M), cellM = mPerUnit / M;
+          function fill(rings) {
+            var minY = 1, maxY = 0;
+            rings[0].forEach(function (q) { if (q[1] < minY) minY = q[1]; if (q[1] > maxY) maxY = q[1]; });
+            var r0 = Math.max(0, Math.floor(minY * M)), r1 = Math.min(M - 1, Math.floor(maxY * M));
+            for (var r = r0; r <= r1; r++) {
+              var y = (r + 0.5) / M, xs = [];
+              rings.forEach(function (ring) {
+                for (var e = 0, f = ring.length - 1; e < ring.length; f = e++) {
+                  var a = ring[e], b = ring[f];
+                  if ((a[1] > y) !== (b[1] > y)) xs.push(a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]));
+                }
+              });
+              xs.sort(function (a, b) { return a - b; });
+              for (var c = 0; c + 1 < xs.length; c += 2) {
+                var c0 = Math.max(0, Math.floor(xs[c] * M)), c1 = Math.min(M - 1, Math.floor(xs[c + 1] * M));
+                for (var k = c0; k <= c1; k++) mask[r * M + k] = 1;
+              }
+            }
+          }
+          function stroke(line, halfM) {
+            var rc = Math.max(1, Math.ceil(halfM / cellM)), rr = rc * rc;
+            for (var s = 0; s + 1 < line.length; s++) {
+              var ax = line[s][0] * M, ay = line[s][1] * M, bx = line[s + 1][0] * M, by = line[s + 1][1] * M;
+              var steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay)));
+              for (var t = 0; t <= steps; t++) {
+                var cx = Math.floor(ax + ((bx - ax) * t) / steps), cy = Math.floor(ay + ((by - ay) * t) / steps);
+                if (cx < -rc || cy < -rc || cx >= M + rc || cy >= M + rc) continue;
+                for (var dy = -rc; dy <= rc; dy++) {
+                  var yy = cy + dy;
+                  if (yy < 0 || yy >= M) continue;
+                  for (var dx = -rc; dx <= rc; dx++) {
+                    var xx = cx + dx;
+                    if (xx >= 0 && xx < M && dx * dx + dy * dy <= rr) mask[yy * M + xx] = 1;
+                  }
+                }
+              }
+            }
+          }
+          var linesOf = function (g) { return g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : []; };
+          (Array.isArray(content) ? content : []).forEach(function (f) {
+            var p = f.properties || {}, layer = p.layerName, g = f.geometry;
+            if (!g || p.brunnel === "tunnel") return;
+            if (layer === "water" || layer === "building") polysOf(g).forEach(fill);
+            else if (V3_KEEP_OFF[layer]) {
+              var w = V3_KEEP_OFF[layer], half = w[p.class] || w["*"];
+              linesOf(g).forEach(function (l) { stroke(l, half); });
+              polysOf(g).forEach(fill); // e.g. riverbanks or squares drawn as areas
+            }
+          });
+          return mask;
+        }
         /** Trees of one tile, in lng/lat; computed once per tile. */
         function tile3d(content, tile) {
           if (!content) return null;
@@ -817,6 +880,9 @@
           var lat = function (v) { return (Math.atan(Math.sinh(Math.PI * (1 - (2 * (ty + v)) / n))) * 180) / Math.PI; };
           var out = { trees: [], center: [lng(0.5), lat(0.5)] };
           var areas = [];
+          // Trees on a world grid (cell size in tile units at this latitude, rounded so neighbours agree).
+          var mPerUnit = (40075016.686 * Math.cos((Math.round(out.center[1] * 2) / 2) * Math.PI / 180)) / n;
+          var mask = keepOffMask(content, mPerUnit);
           (Array.isArray(content) ? content : []).forEach(function (f) {
             var p = f.properties || {}, layer = p.layerName;
             if (z >= 14) {
@@ -824,8 +890,6 @@
               if (kind) polysOf(f.geometry).forEach(function (rings) { areas.push({ kind: kind, rings: rings }); });
             }
           });
-          // Trees on a world grid (cell size in tile units at this latitude, rounded so neighbours agree).
-          var mPerUnit = (40075016.686 * Math.cos((Math.round(out.center[1] * 2) / 2) * Math.PI / 180)) / n;
           // Scanline over the grid rows: crossings of the row centre with the polygon edges give the inside
           // spans, so the cost is rows x edges + trees (a big forest stays cheap).
           var seen = {};
@@ -849,6 +913,7 @@
                   if (hash01(i, j, 7 + k) > conf[1] || seen[i + ":" + j]) continue;
                   var u = (i + 0.15 + hash01(i, j, 1) * 0.7) * s - tx, v = (j + 0.15 + hash01(i, j, 2) * 0.7) * s - ty;
                   if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+                  if (mask[Math.floor(v * V3_MASK) * V3_MASK + Math.floor(u * V3_MASK)]) continue; // river, road, building…
                   seen[i + ":" + j] = 1;
                   var sc = conf[2] * (0.75 + hash01(i, j, 3) * 0.55), tint = 0.88 + hash01(i, j, 4) * 0.2;
                   out.trees.push({ p: [lng(u), lat(v), 0], r: hash01(i, j, 5) * 360, s: sc, k: 0.85 + hash01(i, j, 6) * 0.35,
@@ -998,7 +1063,6 @@
           return grounded(key, function (zf) {
             var out = [];
             trees.forEach(function (t) { var z = zf(t.p[0], t.p[1]); if (z != null) out.push(Object.assign({}, t, { p: [t.p[0], t.p[1], z] })); });
-            out.zf = zf;
             return out;
           });
         }
@@ -1148,27 +1212,9 @@
             new deck.PathLayer(Object.assign({ id: props.id + "-corner", data: d.corners }, line)),
           ];
         }
-        /** Ground shadow of each tree: its crown (a ball) projected along the sun, an ellipse. */
-        function treeShadows(trees) {
-          var zf = trees.zf; // on a 3D terrain: every point of the shadow on the ground under it
-          var sx = V3_SUN[0] / -V3_SUN[2], sy = V3_SUN[1] / -V3_SUN[2], L = Math.hypot(sx, sy), ux = sx / L, uy = sy / L;
-          var stretch = Math.sqrt(1 + L * L);
-          return trees.map(function (t) {
-            var lat = t.p[1], kx = 1 / (111320 * Math.cos(lat * Math.PI / 180)), ky = 1 / 111320;
-            var hc = 4.4 * t.s * t.k, r = 2.2 * t.s, cx = sx * hc, cy = sy * hc, pts = [];
-            for (var i = 0; i < 10; i++) {
-              var a = (i / 10) * Math.PI * 2, px = Math.cos(a) * r * stretch, py = Math.sin(a) * r;
-              var ex = cx + px * ux - py * uy, ey = cy + px * uy + py * ux;
-              var x = t.p[0] + ex * kx, y = t.p[1] + ey * ky, gz = zf ? zf(x, y) : null;
-              pts.push([x, y, zf ? (gz == null ? t.p[2] : gz) + V3_GROUND_LIFT : 0.05]);
-            }
-            return pts;
-          });
-        }
         function treesOrShadows(props, id, trees, opacity) {
-          if (!props.shadowOnly) return treeLayer(id, trees, opacity);
-          if (!trees.shadows) trees.shadows = treeShadows(trees);
-          return shadowLayer(id + "-shadow", trees.shadows, opacity);
+          if (props.shadowOnly) return null; // trees without ground shadows (buildings keep theirs)
+          return treeLayer(id, trees, opacity);
         }
         function renderTile3d(props) {
           var d = tile3d(props.data, props.tile), w = V3.view;

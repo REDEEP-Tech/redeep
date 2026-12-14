@@ -487,6 +487,38 @@
 
         var protocol = new pmtiles.Protocol();
         maplibregl.addProtocol("pmtiles", protocol.tile);
+        // PMTiles reads of the redeep-tiles Space go through /api/range (api/server.mjs), same origin: Spaces answers
+        // browsers over HTTP/2, where many parallel range requests crawl (a 3D view of Turin: 17-19 s, about 2 s over
+        // HTTP/1.1, which the service uses). Each read is a plain GET with its own URL, so the browser caches it too
+        // (pmtiles' own reader disables the cache on Chrome for Windows). Once the archive's ETag is known it goes in
+        // the URL: a changed archive answers 412 and pmtiles reloads it. If the service does not answer, direct reads.
+        var RANGE = { api: "/api/range", off: false };
+        function RangeSource(url) { this.url = url; this.file = url.slice(TILES_BUCKET.length + 1); this.direct = new pmtiles.FetchSource(url); this.reload = false; }
+        RangeSource.prototype.getKey = function () { return this.url; };
+        RangeSource.prototype.getBytes = function (offset, length, signal, etag) {
+          var self = this;
+          if (RANGE.off) return self.direct.getBytes(offset, length, signal, etag);
+          var q = RANGE.api + "?f=" + encodeURIComponent(self.file) + "&o=" + offset + "&l=" + length + (etag ? "&v=" + encodeURIComponent(etag) : "");
+          return fetch(q, { signal: signal, cache: self.reload ? "reload" : "default" }).then(function (r) {
+            if (r.status === 412) { self.reload = true; throw new pmtiles.EtagMismatch("PMTiles archive changed: " + self.url); }
+            if (!r.ok) throw new Error("range " + r.status);
+            var et = r.headers.get("x-pmtiles-etag") || undefined;
+            return r.arrayBuffer().then(function (data) { return { data: data, etag: et, cacheControl: r.headers.get("cache-control") || undefined }; });
+          }).catch(function (e) {
+            if (e && (e.name === "AbortError" || e instanceof pmtiles.EtagMismatch)) throw e;
+            if (!RANGE.off) { RANGE.off = true; console.warn("/api/range non disponibile, letture dirette da Spaces:", e && e.message); }
+            return self.direct.getBytes(offset, length, signal, etag);
+          });
+        };
+        /** The one PMTiles reader of an archive, shared by MapLibre (pmtiles:// + url), deck.gl and the terrain. */
+        var pmKnown = protocol.tiles.get.bind(protocol.tiles);
+        function pmOpen(url) {
+          var p = pmKnown(url);
+          if (!p) { p = new pmtiles.PMTiles(url.indexOf(TILES_BUCKET + "/") === 0 ? new RangeSource(url) : url); protocol.add(p); }
+          return p;
+        }
+        // pmtiles://<url> sources opened by MapLibre get the same reader (pmtiles 3.2.1 looks them up in protocol.tiles)
+        protocol.tiles.get = pmOpen;
 
         // ------------------------------------------------------------------ state
         var styleId = load("rd.style", "dark");
@@ -789,7 +821,7 @@
         // Tile bytes straight from the PMTiles archive (decompressed by pmtiles), then deck's own MVT parsing.
         function pmFetcher(url) {
           if (V3.fetchers[url]) return V3.fetchers[url];
-          var pm = new pmtiles.PMTiles(url);
+          var pm = pmOpen(url);
           var base = deck.Layer.defaultProps.fetch.value;
           var recent = new Map(); // the two layers ask for the same tiles: one range request each
           V3.fetchers[url] = function (u, ctx) {
@@ -1003,7 +1035,7 @@
           var k = d.id + "/" + z + "/" + x + "/" + y;
           if (DEM.tiles.has(k)) return Promise.resolve(DEM.tiles.get(k));
           if (DEM.loads[k]) return DEM.loads[k];
-          var pm = DEM.pm[d.url] || (DEM.pm[d.url] = new pmtiles.PMTiles(d.url));
+          var pm = DEM.pm[d.url] || (DEM.pm[d.url] = pmOpen(d.url));
           return (DEM.loads[k] = pm.getZxy(z, x, y).then(function (r) {
             if (!r || !r.data) return false;
             return createImageBitmap(new Blob([r.data], { type: "image/webp" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" }).then(function (bmp) {
@@ -1712,14 +1744,14 @@
               var dems = (m.datasets || []).filter(function (d) { return d.kind === "terrain" && d.format === "pmtiles" && d.url; });
               return Promise.all([Promise.all(list.map(function (d, i) {
                 var url = bucketUrl(d);
-                return new pmtiles.PMTiles(url).getMetadata().then(function (meta) {
+                return pmOpen(url).getMetadata().then(function (meta) {
                   var vls = ((meta && meta.vector_layers) || []).map(function (l) { return l.id; });
                   return vls.length ? { id: d.id, name: d.name, url: url, bounds: d.bounds, attribution: d.attribution, license: d.license, version: d.version, layers: vls, color: colorFor(d.id) } : null;
                 }).catch(function () { return null; });
               })), Promise.all(dems.map(function (d) {
                 var url = bucketUrl(d);
                 // Encoding and tile size are in the archive's metadata (scripts/tiles/terrain.py: Terrarium, 512 px).
-                return new pmtiles.PMTiles(url).getMetadata().then(function (meta) {
+                return pmOpen(url).getMetadata().then(function (meta) {
                   return { id: d.id, name: d.name, url: url, bounds: d.bounds, attribution: d.attribution, version: d.version,
                     encoding: meta && meta.encoding === "mapbox" ? "mapbox" : "terrarium", tileSize: Number(meta && meta.tileSize) || 512,
                     maxzoom: Number(meta && meta.maxzoom) || 12 };

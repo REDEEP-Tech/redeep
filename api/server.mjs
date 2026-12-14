@@ -6,6 +6,7 @@
 // Runs as an App Platform service next to the static site, same origin under /api (infra/staging-app.yaml).
 // GET /api/quota?lat=&lon= → height of a point read from the original 5 m DTM (Cloud Optimized GeoTIFF on Spaces,
 // one 512 px block per request through HTTP ranges): the value of the 5 m cell and the bilinear value between cells.
+// GET /api/range?f=&o=&l=[&v=] → a byte range of a PMTiles archive of the map, read from Spaces over HTTP/1.1 (see range()).
 // Environment: ANTHROPIC_API_KEY (encrypted secret of the app, never in the repo), optional AI_MODEL, PORT,
 // optional DTM_COG_URL.
 import http from "node:http";
@@ -251,11 +252,74 @@ async function quota(req, res, url) {
   }
 }
 
+// ---- byte ranges of the map's PMTiles archives (planet, overlays, terrain) on the redeep-tiles Space
+// Spaces serves the browser over HTTP/2 and there many parallel range requests crawl (measured 2026-12-14: a 3D view
+// of Turin took 17-19 s over HTTP/2, about 2 s with the same requests over HTTP/1.1). The page's PMTiles reader asks
+// here instead (GET /api/range?f=<file>&o=<offset>&l=<length>[&v=<etag>], same origin) and this service reads the
+// range from Spaces over HTTP/1.1 (Node's fetch: a pool of keep-alive connections). Each range becomes a plain
+// GET with its own URL, cacheable by the browser and in front of the service; with the archive's ETag in the URL
+// (v, every read after the header) the answer never changes and is kept a week. A small memory cache is shared by
+// all visitors. Only .pmtiles files of the redeep-tiles Space, at most RANGE_MAX bytes per read.
+const TILES_ORIGIN = "https://redeep-tiles.ams3.digitaloceanspaces.com";
+const RANGE_MAX = 8 * 1024 * 1024, RANGE_FILE = /^(?!.*\.\.)[A-Za-z0-9_\-./]+\.pmtiles$/;
+const RANGE_CACHE = { max: 64 * 1024 * 1024, size: 0, map: new Map() }; // key → { buf, etag }
+const rangeHits = new Map(); // address → { minute, n }: at most RANGE_PER_MIN reads a minute per address
+const RANGE_PER_MIN = 3000;
+function rangeAllowed(addr) {
+  const m = Math.floor(Date.now() / 60000), h = rangeHits.get(addr);
+  if (!h || h.minute !== m) { if (rangeHits.size > 5000) rangeHits.clear(); rangeHits.set(addr, { minute: m, n: 1 }); return true; }
+  return ++h.n <= RANGE_PER_MIN;
+}
+function rangeCacheGet(key) {
+  const e = RANGE_CACHE.map.get(key);
+  if (e) { RANGE_CACHE.map.delete(key); RANGE_CACHE.map.set(key, e); } // most recent last
+  return e;
+}
+function rangeCachePut(key, e) {
+  if (e.buf.length > RANGE_CACHE.max / 8) return;
+  RANGE_CACHE.map.set(key, e); RANGE_CACHE.size += e.buf.length;
+  for (const [k, old] of RANGE_CACHE.map) { if (RANGE_CACHE.size <= RANGE_CACHE.max) break; RANGE_CACHE.map.delete(k); RANGE_CACHE.size -= old.buf.length; }
+}
+async function range(req, res, url) {
+  const addr = String(req.headers["do-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+  if (!rangeAllowed(addr)) return json(res, 429, { error: "Troppe richieste." });
+  const f = url.searchParams.get("f") || "", o = Number(url.searchParams.get("o")), l = Number(url.searchParams.get("l")), v = url.searchParams.get("v") || "";
+  if (!RANGE_FILE.test(f) || f.startsWith("/") || !Number.isSafeInteger(o) || o < 0 || !Number.isSafeInteger(l) || l < 1 || l > RANGE_MAX || v.length > 200)
+    return json(res, 400, { error: "Richiesta non valida." });
+  const reply = (e) => {
+    if (v && e.etag && e.etag !== v) { res.writeHead(412, { "x-pmtiles-etag": e.etag, "cache-control": "no-store" }); return res.end(); }
+    res.writeHead(200, {
+      "content-type": "application/octet-stream", "content-length": e.buf.length,
+      "x-pmtiles-etag": e.etag || "",
+      // with the ETag in the URL the bytes are fixed; the header read (no v) is checked again after 5 minutes
+      "cache-control": v ? "public, max-age=604800, immutable" : "public, max-age=300",
+    });
+    res.end(e.buf);
+  };
+  const key = f + "|" + o + "|" + l;
+  const hit = rangeCacheGet(key);
+  if (hit && (!v || hit.etag === v)) return reply(hit);
+  try {
+    const r = await fetch(TILES_ORIGIN + "/" + f.split("/").map(encodeURIComponent).join("/"), {
+      headers: { range: `bytes=${o}-${o + l - 1}` }, signal: AbortSignal.timeout(30000) });
+    if (r.status === 404 || r.status === 403) { await r.body?.cancel(); return json(res, 404, { error: "File non trovato." }); }
+    if (r.status === 416) { await r.body?.cancel(); res.writeHead(416, { "content-range": r.headers.get("content-range") || "" }); return res.end(); }
+    if (r.status !== 206) { await r.body?.cancel(); return json(res, 502, { error: "Risposta inattesa dall'archivio (" + r.status + ")." }); } // 200 = the whole file: never relayed
+    const e = { buf: Buffer.from(await r.arrayBuffer()), etag: r.headers.get("etag") || "" };
+    rangeCachePut(key, e);
+    reply(e);
+  } catch (err) {
+    console.error("range:", f, o, l, err && err.message);
+    if (!res.headersSent) json(res, 502, { error: "Archivio non raggiungibile." });
+  }
+}
+
 const INFO = JSON.stringify({ models: MODELS, default: DEFAULT_MODEL, system: SYSTEM, tools: TOOLS.map((t) => ({ name: t.name, description: t.description })) });
 
 http.createServer((req, res) => {
   const path = (req.url || "").split("?")[0].replace(/\/+$/, "");
   if (req.method === "GET" && (path === "/api/quota" || path === "/quota")) return void quota(req, res, new URL(req.url, "http://x")).catch((e) => { console.error(e); if (!res.headersSent) res.writeHead(500); res.end(); });
+  if (req.method === "GET" && (path === "/api/range" || path === "/range")) return void range(req, res, new URL(req.url, "http://x")).catch((e) => { console.error(e); if (!res.headersSent) res.writeHead(500); res.end(); });
   if (req.method === "GET" && (path === "/api/health" || path === "/health")) { res.writeHead(200); return res.end("ok"); }
   if (req.method === "GET" && (path === "/api/info" || path === "/info")) { res.writeHead(200, { "content-type": "application/json; charset=utf-8" }); return res.end(INFO); }
   if (req.method === "POST" && (path === "/api/chat" || path === "/chat")) return void chat(req, res).catch((e) => { console.error(e); if (!res.headersSent) res.writeHead(500); res.end(); });
